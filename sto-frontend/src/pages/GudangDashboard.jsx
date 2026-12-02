@@ -12,7 +12,6 @@ import {
   FileText,
   Eye,
   ShieldCheck,
-  ShieldAlert,
   Barcode,
   PlusCircle,
   PieChart,
@@ -27,7 +26,6 @@ import ModernSidebar from '../components/ModernSidebar';
 import InputBarangGudang from '../components/InputBarangGudang';
 import CetakSuratJalan from '../components/CetakSuratJalan';
 import ModalBASTP from '../components/ModalBASTP';
-import TabelPelangganAset from '../components/TabelPelangganAset';
 import TabelPermohonanGudang from '../components/gudang/TabelPermohonanGudang';
 import TabelKatalogBarang from '../components/gudang/TabelKatalogBarang';
 import TabelRiwayatMutasi from '../components/gudang/TabelRiwayatMutasi';
@@ -88,14 +86,16 @@ export default function GudangDashboard() {
     try {
       // Gunakan sessionStorage agar saat pertama login/buka aplikasi selalu tampil Dashboard Gudang Utama
       const saved = sessionStorage.getItem('sto_active_tab_gudang');
-      if (saved === 'daftar-barang') return 'dashboard-gudang';
+      if (saved === 'daftar-barang' || saved === 'penarikan-aset') {
+        sessionStorage.setItem('sto_active_tab_gudang', 'dashboard-gudang');
+        return 'dashboard-gudang';
+      }
       const valid = [
         'dashboard-gudang',
         'tabel-material',
         'input-barang',
         'output-barang',
         'audit-ont',
-        'penarikan-aset',
         'cetak-surat-jalan'
       ];
       return saved && valid.includes(saved) ? saved : 'dashboard-gudang';
@@ -537,7 +537,6 @@ export default function GudangDashboard() {
                 {activeMenu === 'output-barang' && 'Persetujuan Pengeluaran Material'}
                 {activeMenu === 'input-barang' && 'Input Pengadaan Barang Masuk'}
                 {activeMenu === 'audit-ont' && 'Audit & Pelacakan Serial Number ONT'}
-                {activeMenu === 'penarikan-aset' && 'Recovery & Penarikan Aset Dismantle'}
                 {activeMenu === 'cetak-surat-jalan' && 'Cetak Surat Jalan & BASTP'}
               </h1>
             </div>
@@ -818,7 +817,7 @@ export default function GudangDashboard() {
               </div>
 
               {/* QUICK ACTION NAVIGATION CARDS (HUB LOGISTIK GUDANG STO) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div
                   onClick={() => handleSetActiveMenu('tabel-material')}
                   className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
@@ -875,25 +874,6 @@ export default function GudangDashboard() {
                   </div>
                   <div>
                     <h4 className="font-bold text-xs">Audit Serial Number ONT</h4>
-                  </div>
-                </div>
-
-                <div
-                  onClick={() => handleSetActiveMenu('penarikan-aset')}
-                  className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
-                    isDark ? 'bg-slate-900/60 border-slate-800 hover:border-rose-500/50 hover:bg-slate-900' : 'bg-white border-slate-200 hover:border-rose-500/50 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="w-9 h-9 rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center">
-                      <ShieldAlert className="w-4 h-4" />
-                    </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                      Dismantle
-                    </span>
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-xs">Dismantle &amp; Recovery Aset</h4>
                   </div>
                 </div>
               </div>
@@ -1212,13 +1192,6 @@ export default function GudangDashboard() {
                   </table>
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* TAB: PENARIKAN ASET PELANGGAN MENUNGGAK (DEPT COLLECTOR) */}
-          {activeMenu === 'penarikan-aset' && (
-            <div className="space-y-4 animate-in fade-in duration-200">
-              <TabelPelangganAset />
             </div>
           )}
 

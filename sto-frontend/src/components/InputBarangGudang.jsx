@@ -1,13 +1,44 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, useId } from 'react';
 import {
   PlusCircle,
   PackageCheck,
   Barcode,
-  Camera
+  Camera,
+  X
 } from 'lucide-react';
 import api from '../api/axiosInstance';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
+import BarcodeScannerCamera from './gudang/BarcodeScannerCamera';
+
+// Beep konfirmasi Web Audio API saat barcode valid tertangkap kamera (tanpa ketergantungan file eksternal)
+function playScanBeep() {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(1046.5, ctx.currentTime); // C6 nada konfirmasi scanner
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.11);
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+    oscillator.start();
+    oscillator.stop(ctx.currentTime + 0.12);
+    oscillator.onended = () => {
+      try {
+        ctx.close();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    // Abaikan jika browser memblokir autoplay audio sebelum interaksi
+  }
+}
 
 // Preset material logistik standar Telkom Akses
 const DEFAULT_PRESETS = [
@@ -63,10 +94,19 @@ export default function InputBarangGudang() {
   });
 
   // State Nomor Seri untuk perangkat ONT/Modem (Opsional)
+  const snInputId = useId();
+  const snHelpId = `${snInputId}-help`;
+  const snInputRef = useRef(null);
   const [inputSn, setInputSn] = useState('');
   const [serialNumbers, setSerialNumbers] = useState([]);
+  const serialNumbersRef = useRef(serialNumbers);
   const [isScanningCamera, setIsScanningCamera] = useState(false);
+  const [lastCaptureInfo, setLastCaptureInfo] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    serialNumbersRef.current = serialNumbers;
+  }, [serialNumbers]);
 
   // Deteksi barang kategori ONT atau Modem
   const isOntItem = form.nama_barang.toLowerCase().includes('ont') ||
@@ -79,56 +119,92 @@ export default function InputBarangGudang() {
       setIsRegisterNew(true);
       setSelectedItemName('__REGISTER_NEW__');
       setForm(prev => ({ ...prev, nama_barang: newMaterialName, satuan: 'pcs' }));
+      serialNumbersRef.current = [];
       setSerialNumbers([]);
+      setIsScanningCamera(false);
+      setLastCaptureInfo(null);
     } else {
       setIsRegisterNew(false);
       setSelectedItemName(val);
       const matched = availableItems.find(item => item.name === val);
+      const nextIsOnt = val.toLowerCase().includes('ont') || val.toLowerCase().includes('modem');
       setForm({
         nama_barang: val,
-        stok: val.toLowerCase().includes('ont') || val.toLowerCase().includes('modem') ? (serialNumbers.length > 0 ? serialNumbers.length : 5) : 10,
+        stok: nextIsOnt ? (serialNumbers.length > 0 ? serialNumbers.length : 5) : 10,
         satuan: matched ? matched.unit : 'pcs'
       });
-      if (!val.toLowerCase().includes('ont') && !val.toLowerCase().includes('modem')) {
+      if (!nextIsOnt) {
+        serialNumbersRef.current = [];
         setSerialNumbers([]);
+        setIsScanningCamera(false);
+        setLastCaptureInfo(null);
       }
     }
   };
 
-  // Tambah SN manual / hasil scan barcode fisik
-  const handleAddManualSn = () => {
-    if (!inputSn.trim()) return;
+  // Helper terpusat untuk menambah & mendeduplikasi SN (dari kamera, input manual, maupun USB Barcode Scanner)
+  const registerSerialNumbers = useCallback((rawValue, source = 'manual') => {
+    const rawStr = String(rawValue || '').trim();
+    if (!rawStr) return;
 
-    const items = inputSn
-      .split(/[\n,\s]+/)
+    const parsed = rawStr
+      .split(/[\n,;\s]+/)
       .map(s => s.trim().toUpperCase())
       .filter(Boolean);
 
-    const uniqueNew = items.filter(s => !serialNumbers.includes(s));
+    const uniqueInput = Array.from(new Set(parsed));
+    if (uniqueInput.length === 0) return;
+
+    const currentList = serialNumbersRef.current || [];
+    const uniqueNew = uniqueInput.filter(s => !currentList.includes(s));
+
     if (uniqueNew.length > 0) {
-      const updated = [...serialNumbers, ...uniqueNew];
+      const updated = [...currentList, ...uniqueNew];
+      serialNumbersRef.current = updated;
       setSerialNumbers(updated);
       setForm(prev => ({ ...prev, stok: updated.length }));
-      setInputSn('');
-      showToast(`${uniqueNew.length} Serial Number Barcode berhasil dicatat!`, 'success');
+
+      if (source === 'camera') {
+        playScanBeep();
+        setLastCaptureInfo({ sn: uniqueNew[0], status: 'added', timestamp: Date.now() });
+        showToast(`SN ${uniqueNew[0]} berhasil di-scan! (${updated.length} unit)`, 'success');
+      } else {
+        setInputSn('');
+        const skippedCount = uniqueInput.length - uniqueNew.length;
+        showToast(
+          skippedCount > 0
+            ? `${uniqueNew.length} Serial Number dicatat (${skippedCount} duplikat diabaikan).`
+            : `${uniqueNew.length} Serial Number Barcode berhasil dicatat!`,
+          'success'
+        );
+      }
     } else {
-      showToast('Nomor seri sudah terdaftar dalam daftar!', 'warning');
+      const dupSn = uniqueInput[0];
+      if (source === 'camera') {
+        setLastCaptureInfo({ sn: dupSn, status: 'duplicate', timestamp: Date.now() });
+        showToast(`SN ${dupSn} sudah terdaftar dalam daftar!`, 'warning');
+      } else {
+        showToast(`Nomor seri ${dupSn} sudah terdaftar dalam daftar!`, 'warning');
+        if (snInputRef.current && typeof snInputRef.current.select === 'function') {
+          snInputRef.current.select();
+        }
+      }
     }
-  };
+  }, [showToast]);
 
+  // Tambah SN manual / USB Barcode Scanner fisik
+  const handleAddManualSn = useCallback(() => {
+    registerSerialNumbers(inputSn, 'manual');
+  }, [inputSn, registerSerialNumbers]);
 
-  const handleSimulateScan = () => {
-    const prefix = form.nama_barang.toLowerCase().includes('huawei') ? 'HWTC' : 'ZTEGC';
-    const rand = Math.random().toString(16).substring(2, 8).toUpperCase();
-    const newSn = `${prefix}${rand}`;
-    setSerialNumbers(prev => [...prev, newSn]);
-    setForm(prev => ({ ...prev, stok: prev.stok + 1 }));
-    setIsScanningCamera(false);
-    showToast(`Barcode terdeteksi: ${newSn}`, 'success');
-  };
+  // Tangkap hasil scan dari kamera Html5Qrcode
+  const handleCameraScanSuccess = useCallback((decodedText) => {
+    registerSerialNumbers(decodedText, 'camera');
+  }, [registerSerialNumbers]);
 
   const handleRemoveSn = (indexToRemove) => {
     const updated = serialNumbers.filter((_, idx) => idx !== indexToRemove);
+    serialNumbersRef.current = updated;
     setSerialNumbers(updated);
     setForm(prev => ({ ...prev, stok: Math.max(1, updated.length) }));
   };
@@ -195,8 +271,11 @@ export default function InputBarangGudang() {
         stok: 5,
         satuan: form.satuan
       });
+      serialNumbersRef.current = [];
       setSerialNumbers([]);
       setInputSn('');
+      setIsScanningCamera(false);
+      setLastCaptureInfo(null);
     } catch (err) {
       console.error('[InputBarangGudang] submit error:', err);
       showToast('Gagal menyimpan material: ' + (err.message || 'Terjadi kesalahan'), 'error');
@@ -258,8 +337,13 @@ export default function InputBarangGudang() {
                     placeholder="Ketik nama lengkap material baru..."
                     value={newMaterialName}
                     onChange={e => {
-                      setNewMaterialName(e.target.value);
-                      setForm(prev => ({ ...prev, nama_barang: e.target.value }));
+                      const val = e.target.value;
+                      setNewMaterialName(val);
+                      setForm(prev => ({ ...prev, nama_barang: val }));
+                      const lower = val.toLowerCase();
+                      if (!lower.includes('ont') && !lower.includes('modem') && isScanningCamera) {
+                        setIsScanningCamera(false);
+                      }
                     }}
                     className={`w-full p-2.5 rounded-xl border text-xs font-semibold ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'} focus:outline-none focus:border-emerald-500`}
                   />
@@ -325,49 +409,79 @@ export default function InputBarangGudang() {
                 <div className="w-full sm:w-auto shrink-0">
                   <button
                     type="button"
-                    onClick={() => setIsScanningCamera(!isScanningCamera)}
-                    className="w-full sm:w-auto px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                    aria-expanded={isScanningCamera}
+                    onClick={() => setIsScanningCamera(prev => !prev)}
+                    className={`w-full sm:w-auto px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 ${
+                      isScanningCamera
+                        ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                    }`}
                   >
-                    <Camera className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <Camera className={`w-3.5 h-3.5 shrink-0 ${isScanningCamera ? 'text-rose-400' : 'text-purple-400'}`} />
                     <span>{isScanningCamera ? 'Tutup Kamera' : 'Scan Kamera'}</span>
                   </button>
                 </div>
               </div>
 
-              {/* Viewfinder Kamera Simulator */}
+              {/* Real Camera Barcode & QR Scanner (Html5Qrcode) */}
               {isScanningCamera && (
-                <div className="p-4 rounded-xl bg-slate-950 border border-purple-500/50 text-center space-y-3">
-                  <div className="relative w-48 h-32 mx-auto rounded-lg border-2 border-dashed border-purple-400 flex items-center justify-center overflow-hidden bg-slate-900">
-                    <div className="absolute inset-x-0 h-0.5 bg-rose-500 animate-pulse"></div>
-                    <span className="text-[10px] text-slate-400">Arahkan Barcode ke Kamera</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSimulateScan}
-                    className="py-1.5 px-4 rounded-xl bg-purple-600 text-white font-bold text-xs hover:bg-purple-700 transition cursor-pointer"
-                  >
-                    [ Simulasi Deteksi Barcode Fisik ]
-                  </button>
-                </div>
+                <BarcodeScannerCamera
+                  onScanSuccess={handleCameraScanSuccess}
+                  onClose={() => setIsScanningCamera(false)}
+                  lastCaptureInfo={lastCaptureInfo}
+                />
               )}
 
-              {/* Input Manual Box: Mobile column full-width, Desktop row berdampingan */}
-              <div className="flex flex-col md:flex-row gap-2 w-full">
-                <input
-                  type="text"
-                  placeholder="Ketik SN manual (Contoh: ZTEGC8B12345) atau pisahkan spasi..."
-                  value={inputSn}
-                  onChange={e => setInputSn(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddManualSn(); } }}
-                  className={`w-full md:flex-1 p-2.5 rounded-xl border font-mono text-xs uppercase ${isDark ? 'bg-slate-950 border-purple-500/40 text-white placeholder-slate-500' : 'bg-white border-purple-300 text-slate-900 placeholder-slate-400'}`}
-                />
-                <button
-                  type="button"
-                  onClick={handleAddManualSn}
-                  className="w-full md:w-auto px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs transition cursor-pointer shrink-0 text-center active:scale-95"
+              {/* Input Manual & USB Barcode Scanner */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={snInputId}
+                  className={`block text-[11px] font-bold ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
                 >
-                  Tambah SN
-                </button>
+                  Input Manual SN / USB Barcode Scanner
+                </label>
+                <div className="flex flex-col md:flex-row gap-2 w-full">
+                  <input
+                    id={snInputId}
+                    ref={snInputRef}
+                    name="serialNumberInput"
+                    type="text"
+                    placeholder="Scan dengan USB Gun atau ketik SN (pisah spasi / koma, lalu tekan Enter)..."
+                    value={inputSn}
+                    onChange={e => setInputSn(e.target.value)}
+                    onPaste={e => {
+                      const pasted = e.clipboardData?.getData('text');
+                      if (pasted && /[\r\n]/.test(pasted)) {
+                        e.preventDefault();
+                        const normalizedPaste = pasted.replace(/[\r\n]+/g, ' ').trim();
+                        setInputSn(prev => (prev ? `${prev} ${normalizedPaste}` : normalizedPaste));
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.nativeEvent?.isComposing) {
+                        e.preventDefault();
+                        handleAddManualSn();
+                      }
+                    }}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    enterKeyHint="done"
+                    aria-describedby={snHelpId}
+                    className={`w-full md:flex-1 p-2.5 rounded-xl border font-mono text-xs uppercase ${isDark ? 'bg-slate-950 border-purple-500/40 text-white placeholder-slate-500' : 'bg-white border-purple-300 text-slate-900 placeholder-slate-400'}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualSn}
+                    className="w-full md:w-auto px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs transition cursor-pointer shrink-0 text-center active:scale-95"
+                  >
+                    Tambah SN
+                  </button>
+                </div>
+                <p id={snHelpId} className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Tekan Enter untuk langsung mencatat SN (kompatibel dengan USB Barcode Gun), atau tempel beberapa SN dipisahkan spasi, koma, maupun baris baru.
+                </p>
               </div>
 
               {/* List of SN registered */}
@@ -377,7 +491,12 @@ export default function InputBarangGudang() {
                     <span className="font-bold text-purple-400">{serialNumbers.length} Serial Number Terdata:</span>
                     <button
                       type="button"
-                      onClick={() => { setSerialNumbers([]); setForm(prev => ({ ...prev, stok: 1 })); }}
+                      onClick={() => {
+                        serialNumbersRef.current = [];
+                        setSerialNumbers([]);
+                        setLastCaptureInfo(null);
+                        setForm(prev => ({ ...prev, stok: 1 }));
+                      }}
                       className="text-rose-400 hover:underline cursor-pointer font-bold text-[10px]"
                     >
                       Hapus Semua
@@ -387,17 +506,18 @@ export default function InputBarangGudang() {
                   <div className={`p-2.5 rounded-xl border max-h-32 overflow-y-auto flex flex-wrap gap-1.5 ${isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-white border-slate-200'}`}>
                     {serialNumbers.map((sn, idx) => (
                       <span
-                        key={sn + idx}
+                        key={sn}
                         className="px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300 font-mono text-[10px] font-bold flex items-center gap-1"
                       >
                         <Barcode className="w-3 h-3 text-purple-400" />
                         <span>{sn}</span>
                         <button
                           type="button"
+                          aria-label={`Hapus SN ${sn}`}
                           onClick={() => handleRemoveSn(idx)}
-                          className="text-slate-400 hover:text-rose-400 ml-1 cursor-pointer font-black"
+                          className="text-slate-400 hover:text-rose-400 ml-1 p-0.5 rounded hover:bg-rose-500/20 cursor-pointer inline-flex items-center justify-center"
                         >
-                          ×
+                          <X className="w-3 h-3" />
                         </button>
                       </span>
                     ))}

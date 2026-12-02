@@ -373,7 +373,7 @@ function DashboardPimpinan() {
                   <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                     {activeMenu === 'dashboard' && 'Dashboard Pimpinan'}
                     {activeMenu === 'tabel-odp' && 'Inventarisasi Aset Jaringan'}
-                    {activeMenu === 'tabel-pelanggan' && 'Data Pelanggan & Aset'}
+                    {activeMenu === 'tabel-pelanggan' && 'Data Pelanggan & Aset Terpasang'}
                     {activeMenu === 'kelola-pegawai' && 'Kelola Pegawai'}
                   </h1>
                 </div>
@@ -1064,10 +1064,22 @@ function DashboardPimpinan() {
             </div>
           )}
 
-          {/* TAB 7: DATA PELANGGAN & AUDIT PENARIKAN ASET STO */}
+          {/* TAB 7: DATA PELANGGAN & ASET TERPASANG */}
           {activeMenu === 'tabel-pelanggan' && (
             <div className="animate-in fade-in duration-200">
-              <TabelPelangganAset />
+              <TabelPelangganAset
+                onNavigateToWebGis={(item) => {
+                  if (item?.has_valid_odp && item?.odp_id) {
+                    setSelectedTrackingTaskId(null);
+                    setSelectedTrackingOdpId(item.odp_id);
+                    handleSetActiveMenu('tracking');
+                  } else if (item?.tugas_id) {
+                    setSelectedTrackingOdpId(null);
+                    setSelectedTrackingTaskId(item.tugas_id);
+                    handleSetActiveMenu('tracking');
+                  }
+                }}
+              />
             </div>
           )}
 

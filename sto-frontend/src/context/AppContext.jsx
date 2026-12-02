@@ -54,7 +54,6 @@ import {
   initialPermohonan,
   initialDetailPermohonan,
   initialOdp,
-  initialPelanggan,
   STO_COORDINATES
 } from '../data/seedData';
 
@@ -309,21 +308,14 @@ export function AppProvider({ children }) {
     return isSupabaseConfigured() ? [] : initialOdp;
   });
 
-  // Master Data Pelanggan & Audit Kontrak Aset STO Telkom Payakumbuh
-  const [pelanggan, setPelanggan] = useState(() => {
-    try {
-      const saved = localStorage.getItem('sto_pelanggan');
-      return saved ? JSON.parse(saved) : initialPelanggan;
-    } catch {
-      return initialPelanggan;
-    }
-  });
+  // Bersihkan cache lama sto_pelanggan dummy jika masih tersisa di browser
+  const setPelanggan = useCallback(() => {}, []);
 
   useEffect(() => {
     try {
-      localStorage.setItem('sto_pelanggan', JSON.stringify(pelanggan));
+      localStorage.removeItem('sto_pelanggan');
     } catch {}
-  }, [pelanggan]);
+  }, []);
 
   // Saldo Sisa Material Teknisi (Mobile Stock di Kendaraan Teknisi - Realtime Otomatis Dari Sisa Pemasangan)
   const [saldoTeknisi, setSaldoTeknisi] = useState(() => {
@@ -684,83 +676,10 @@ export function AppProvider({ children }) {
         // Tetap gunakan state lokal odp
       }
 
-      // 8. Sinkronisasi Data Pelanggan (Sintesis Realtime dari Tabel Tugas Supabase, Seed Awal, & Cache Lokal)
+      // 8. Hapus cache pelanggan dummy lama (state pelanggan kini diturunkan 100% murni dari tabel tugas)
       try {
-        let localPelanggan = [];
-        try {
-          const localStoredCust = JSON.parse(localStorage.getItem('sto_pelanggan') || '[]');
-          if (Array.isArray(localStoredCust) && localStoredCust.length > 0) {
-            localPelanggan = localStoredCust;
-          }
-        } catch {}
-
-        setPelanggan(prev => {
-          const custMap = new Map();
-
-          // a. Masukkan seed data awal (target penarikan aset / debt collector seperti Ibu Siti Aminah dll)
-          initialPelanggan.forEach(p => {
-            custMap.set(String(p.nama || '').trim().toLowerCase(), { ...p });
-          });
-
-          // b. Masukkan data pelanggan dari cache lokal jika ada
-          localPelanggan.forEach(p => {
-            custMap.set(String(p.nama || '').trim().toLowerCase(), { ...p });
-          });
-
-          // c. Sintesis pelanggan secara real-time dari seluruh tugas di database Supabase
-          if (Array.isArray(resTugas.data)) {
-            resTugas.data.forEach(t => {
-              const cust = parseTaskDetails(t);
-              if (cust.name && cust.name !== 'Pelanggan STO' && cust.name !== 'Pelanggan Telkom') {
-                const key = cust.name.trim().toLowerCase();
-                const isDone = String(t.status || '').toLowerCase() === 'done';
-                const existing = custMap.get(key);
-
-                if (!existing) {
-                  custMap.set(key, {
-                    id: t.id,
-                    id_pelanggan: `112233${String(t.id).padStart(6, '0')}`,
-                    nama: cust.name,
-                    no_telp: cust.telp || '0812-3456-7890',
-                    alamat: cust.address || t.lokasi || 'Payakumbuh',
-                    patokan: cust.note || 'Instalasi pelanggan Telkom Akses',
-                    latitude: t.target_lat || -0.22858,
-                    longitude: t.target_lng || 100.62448,
-                    odp_id: t.odp_id || 'ODP-PYK-FA/001',
-                    port_odp: t.port_odp || '01',
-                    paket: String(t.jenis_kerja || '').includes('Pasang') ? 'IndiHome Fiber 50 Mbps' : 'IndiHome 30 Mbps',
-                    sn_ont: t.sn_ont || (isDone ? `ZTEGC8B90${String(t.id).padStart(3, '0')}` : '-'),
-                    model_ont: 'Modem ONT ZTE F670L Dual Band',
-                    sn_stb: '-',
-                    tanggal_pasang: t.waktu_selesai || t.waktu_buat || '2026-11-20',
-                    status_langganan: isDone ? 'Lancar' : 'Calon Pelanggan (Menunggu Pemasangan)',
-                    total_tunggakan: 'Rp 0 (Lunas)',
-                    foto_rumah: t.foto_rumah || t.foto_bukti || 'https://images.unsplash.com/photo-1570129477492-45c003edd2be?w=600&auto=format&fit=crop&q=80',
-                    catatan_kolektor: isDone ? 'Instalasi selesai & aktif normal.' : 'Dalam proses penugasan teknisi.'
-                  });
-                } else if (isDone && existing.status_langganan?.includes('Calon')) {
-                  existing.status_langganan = 'Lancar';
-                  if (t.sn_ont) existing.sn_ont = t.sn_ont;
-                  if (t.foto_rumah || t.foto_bukti) existing.foto_rumah = t.foto_rumah || t.foto_bukti;
-                  if (t.waktu_selesai) existing.tanggal_pasang = t.waktu_selesai;
-                }
-              }
-            });
-          }
-
-          // d. Pertahankan state local storage jika ada
-          (prev || []).forEach(p => {
-            const key = String(p.nama || '').trim().toLowerCase();
-            if (key && !custMap.has(key)) {
-              custMap.set(key, p);
-            }
-          });
-
-          return Array.from(custMap.values());
-        });
-      } catch (custSyncErr) {
-        console.warn('[Sync Pelanggan Notice]:', custSyncErr);
-      }
+        localStorage.removeItem('sto_pelanggan');
+      } catch {}
 
       const timestamp = new Date().toISOString();
       setLastSyncedAt(timestamp);
@@ -1127,39 +1046,6 @@ export function AppProvider({ children }) {
         } catch {}
         return updated;
       });
-
-      // Simpan data calon pelanggan ke Master Data Pelanggan STO sejak awal tiket diterbitkan
-      if (savedTask.pelanggan_nama) {
-        setPelanggan(prev => {
-          const cleanName = savedTask.pelanggan_nama.trim().toLowerCase();
-          const exists = prev.some(p => p.nama && p.nama.trim().toLowerCase() === cleanName);
-          if (!exists) {
-            const newCustomer = {
-              id: prev.length + 1,
-              id_pelanggan: `112233${String(prev.length + 1).padStart(6, '0')}`,
-              nama: savedTask.pelanggan_nama,
-              no_telp: savedTask.pelanggan_telp || '-',
-              alamat: savedTask.lokasi || 'Payakumbuh',
-              patokan: savedTask.keterangan || 'Tiket Terbit - Dalam Penanganan Teknisi Lapangan',
-              latitude: target_lat,
-              longitude: target_lng,
-              odp_id: odpKode || 'ODP-PYK-FA/001',
-              port_odp: '-',
-              paket: savedTask.jenis_kerja?.includes('Pasang Baru') ? 'IndiHome Fiber 50 Mbps' : 'Maintenance Jaringan',
-              sn_ont: 'Menunggu Closing BASTP',
-              model_ont: 'Modem ONT ZTE F670L Dual Band',
-              sn_stb: '-',
-              tanggal_pasang: 'Dalam Proses Pasang',
-              status_langganan: 'Proses Pasang Baru',
-              total_tunggakan: 'Rp 0',
-              foto_rumah: 'https://images.unsplash.com/photo-1570129477492-45c003edd2be?w=600&auto=format&fit=crop&q=80',
-              catatan_kolektor: `Tiket #${savedTask.id} diterbitkan Pimpinan STO.`
-            };
-            return [newCustomer, ...prev];
-          }
-          return prev;
-        });
-      }
 
       broadcastLiveSignal('tugas_baru', savedTask);
       playNotificationChime();
@@ -2317,51 +2203,6 @@ export function AppProvider({ children }) {
       }));
     }
 
-    // Rekonsiliasi & Daftarkan ke Master Data Pelanggan STO
-    if (pelangganNama) {
-      setPelanggan(prev => {
-        const existingIdx = prev.findIndex(p => (p.nama && p.nama.toLowerCase().trim() === pelangganNama.toLowerCase().trim()) || p.sn_ont === snOnt);
-        if (existingIdx !== -1) {
-          const updated = [...prev];
-          updated[existingIdx] = {
-            ...updated[existingIdx],
-            sn_ont: snOnt,
-            odp_id: odpId,
-            port_odp: portOdp,
-            status_langganan: 'Lancar',
-            tanggal_pasang: formattedDate,
-            foto_rumah: resolvedPhotoProof
-          };
-          return updated;
-        } else {
-          return [
-            {
-              id: prev.length + 1,
-              id_pelanggan: `112233${String(prev.length + 1).padStart(6, '0')}`,
-              nama: pelangganNama,
-              no_telp: pelangganTelp || '0812-3456-7890',
-              alamat: lokasiAlamat || 'Koto Nan IV, Payakumbuh',
-              patokan: 'Pemasangan baru selesai divalidasi BASTP',
-              latitude: -0.22415,
-              longitude: 100.63120,
-              odp_id: odpId,
-              port_odp: portOdp,
-              paket: 'IndiHome Fiber 50 Mbps',
-              sn_ont: snOnt,
-              model_ont: 'Modem ONT ZTE F670L Dual Band',
-              sn_stb: '-',
-              tanggal_pasang: formattedDate,
-              status_langganan: 'Lancar',
-              total_tunggakan: 'Rp 0 (Lunas)',
-              foto_rumah: resolvedPhotoProof,
-              catatan_kolektor: 'Instalasi selesai & aktif normal.'
-            },
-            ...prev
-          ];
-        }
-      });
-    }
-
     // Update status serial number ONT di penyimpanan lokal agar statusnya otomatis Terpasang & terlacak lengkap
     try {
       const storedOnts = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
@@ -3200,6 +3041,130 @@ export function AppProvider({ children }) {
   const stokKritis = useMemo(() => {
     return barang.filter(b => (Number(b.stok) || 0) <= 10);
   }, [barang]);
+
+  // Direktori Pelanggan & Aset Terpasang 100% murni dari data riil tugas + odp + permohonan (tanpa data dummy/billing)
+  const pelanggan = useMemo(() => {
+    const asetMap = new Map();
+
+    (tugas || []).forEach((t) => {
+      if (!t || t.id === undefined || t.id === null) return;
+      const tugasKey = String(t.id);
+      if (asetMap.has(tugasKey)) return;
+
+      const cust = parseTaskDetails(t);
+      const rawStatus = String(t.status || '').toLowerCase().trim();
+      const isDone = rawStatus === 'done' || rawStatus === 'closed' || rawStatus === 'selesai';
+      const isProgress = ['progress', 'in-progress', 'in_progress', 'pengerjaan', 'assigned', 'material_approved', 'menunggu_material', 'bastp_ready'].includes(rawStatus);
+
+      const statusKategori = isDone ? 'done' : isProgress ? 'progress' : 'waiting';
+      const statusLabel = isDone ? 'Terpasang / Selesai' : isProgress ? 'Dalam Pengerjaan' : 'Menunggu';
+
+      const matchedOdp = (odp || []).find(o =>
+        (t.odp_id !== null && t.odp_id !== undefined && String(o.id) === String(t.odp_id)) ||
+        (t.odp_kode && o.kode_odp && String(o.kode_odp).toLowerCase() === String(t.odp_kode).toLowerCase())
+      );
+
+      const odpLat = Number(matchedOdp?.latitude);
+      const odpLng = Number(matchedOdp?.longitude);
+      const hasValidOdpCoords =
+        Boolean(matchedOdp) &&
+        matchedOdp.latitude !== null &&
+        matchedOdp.latitude !== undefined &&
+        matchedOdp.longitude !== null &&
+        matchedOdp.longitude !== undefined &&
+        Number.isFinite(odpLat) &&
+        Number.isFinite(odpLng) &&
+        !(odpLat === 0 && odpLng === 0);
+
+      const rawTaskLat = t.target_lat ?? t.latitude;
+      const rawTaskLng = t.target_lng ?? t.longitude;
+      const taskLat = Number(rawTaskLat);
+      const taskLng = Number(rawTaskLng);
+      const hasValidTaskCoords =
+        rawTaskLat !== undefined &&
+        rawTaskLat !== null &&
+        String(rawTaskLat).trim() !== '' &&
+        rawTaskLng !== undefined &&
+        rawTaskLng !== null &&
+        String(rawTaskLng).trim() !== '' &&
+        Number.isFinite(taskLat) &&
+        Number.isFinite(taskLng) &&
+        !(taskLat === 0 && taskLng === 0);
+
+      const relatedPerms = (permohonan || []).filter(p =>
+        p.status !== 'Rejected' &&
+        ((Array.isArray(p.tugas_ids) && p.tugas_ids.map(Number).includes(Number(t.id))) || Number(p.tugas_id) === Number(t.id))
+      );
+
+      let ontModelFromPerm = null;
+      for (const perm of relatedPerms) {
+        const permDetails = (detailPermohonan || []).filter(d => Number(d.permohonan_id) === Number(perm.id));
+        for (const d of permDetails) {
+          const item = (barang || []).find(b => Number(b.id) === Number(d.barang_id));
+          const itemName = String(item?.nama_barang || '');
+          const lowName = itemName.toLowerCase();
+          if (lowName.includes('ont') || lowName.includes('modem') || lowName.includes('zte') || lowName.includes('huawei') || lowName.includes('fiberhome')) {
+            ontModelFromPerm = itemName;
+            break;
+          }
+        }
+        if (ontModelFromPerm) break;
+      }
+
+      const rawSn = t.sn_ont !== undefined && t.sn_ont !== null ? String(t.sn_ont).trim() : '';
+      const cleanSn = rawSn && rawSn !== '-' ? rawSn : null;
+
+      const rawPort = t.port_odp !== undefined && t.port_odp !== null ? String(t.port_odp).trim() : '';
+      const cleanPort = rawPort && rawPort !== '-' ? rawPort : null;
+
+      const resolvedOdpLabel =
+        matchedOdp?.kode_odp ||
+        (t.odp_kode && String(t.odp_kode).trim()) ||
+        (t.odp_id !== null && t.odp_id !== undefined && String(t.odp_id).trim() !== '' ? `ODP #${t.odp_id}` : null);
+
+      const resolvedName =
+        (cust.name && cust.name !== 'Pelanggan STO' && cust.name !== 'Pelanggan Telkom')
+          ? cust.name
+          : (t.pelanggan_nama && !String(t.pelanggan_nama).toLowerCase().includes('pelanggan belum')
+              ? t.pelanggan_nama
+              : `Pelanggan Tiket #${t.id}`);
+
+      asetMap.set(tugasKey, {
+        id: Number(t.id) || t.id,
+        tugas_id: Number(t.id) || t.id,
+        referensi_tiket: `Tiket #${t.id}`,
+        nama: resolvedName,
+        no_telp: cust.telp || (t.pelanggan_telp ? String(t.pelanggan_telp).trim() : '') || '-',
+        alamat: cust.address || t.lokasi || '-',
+        raw_lokasi: t.lokasi || '',
+        patokan: cust.note || null,
+        jenis_kerja: t.jenis_kerja || '-',
+        teknisi_id: t.teknisi_id ?? null,
+        odp_id: matchedOdp?.id ?? t.odp_id ?? null,
+        odp_terhubung: resolvedOdpLabel,
+        port_odp: cleanPort,
+        sn_ont: cleanSn,
+        model_ont: t.assigned_model_ont || t.model_ont || ontModelFromPerm || (cleanSn ? 'Modem ONT Terpasang' : null),
+        redaman_dbm: (t.redaman_dbm !== undefined && t.redaman_dbm !== null && String(t.redaman_dbm).trim() !== '' && String(t.redaman_dbm).trim() !== '-')
+          ? String(t.redaman_dbm).trim()
+          : null,
+        status: t.status || 'menunggu',
+        status_kategori: statusKategori,
+        status_label: statusLabel,
+        waktu_selesai: formatClosingTimestamp(t.waktu_selesai) || null,
+        catatan_selesai: t.catatan_selesai || null,
+        foto_rumah: t.foto_rumah || t.foto_bukti || null,
+        foto_sn: t.foto_sn || null,
+        foto_opm: t.foto_opm || null,
+        latitude: hasValidOdpCoords ? odpLat : (hasValidTaskCoords ? taskLat : null),
+        longitude: hasValidOdpCoords ? odpLng : (hasValidTaskCoords ? taskLng : null),
+        has_valid_odp: hasValidOdpCoords && Boolean(matchedOdp?.id),
+        has_valid_coords: hasValidOdpCoords || hasValidTaskCoords
+      });
+    });
+
+    return Array.from(asetMap.values());
+  }, [tugas, odp, permohonan, detailPermohonan, barang]);
 
   const summaryKpi = useMemo(() => {
     const totalTugas = tugas.length;

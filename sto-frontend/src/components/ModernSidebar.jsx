@@ -29,8 +29,7 @@ import {
   X,
   Network,
   Barcode,
-  Contact2,
-  ShieldAlert
+  Contact2
 } from 'lucide-react';
 
 export default function ModernSidebar({ activeTab, onTabChange }) {
@@ -128,13 +127,6 @@ export default function ModernSidebar({ activeTab, onTabChange }) {
             icon: Barcode,
             badge: 'Status SN',
             badgeColor: 'bg-purple-600 text-white'
-          },
-          {
-            key: 'penarikan-aset',
-            label: 'Recovery Perangkat',
-            icon: ShieldAlert,
-            badge: 'Dismantle',
-            badgeColor: 'bg-rose-600 text-white'
           },
           {
             key: 'cetak-surat-jalan',
