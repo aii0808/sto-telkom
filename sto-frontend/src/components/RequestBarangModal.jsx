@@ -150,10 +150,15 @@ function RequestBarangModal({ tugasId, onClose, onSuccess }) {
       ? `Permohonan kolektif batch ${selectedTaskIds.length} pelanggan. Gudang mengalokasikan SN ONT spesifik.`
       : 'Kebutuhan material instalasi lapangan';
 
-    await requestMaterial(primaryTugasId, keranjang, catatan || defaultNote, selectedTaskIds);
-
-    setSubmitting(false);
-    onSuccess();
+    try {
+      const created = await requestMaterial(primaryTugasId, keranjang, catatan || defaultNote, selectedTaskIds);
+      if (!created) return;
+      onSuccess();
+    } catch (err) {
+      setError(err?.message || 'Gagal mengajukan permohonan material.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (

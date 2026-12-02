@@ -189,6 +189,7 @@ function DashboardPimpinan() {
   const [showAddPegawaiModal, setShowAddPegawaiModal] = useState(false);
   const [bastpModalTask, setBastpModalTask] = useState(null);
   const [selectedTrackingTaskId, setSelectedTrackingTaskId] = useState(null);
+  const [selectedTrackingOdpId, setSelectedTrackingOdpId] = useState(null);
   const [selectedTechnician, setSelectedTechnician] = useState(null);
 
   const navigate = useNavigate();
@@ -214,13 +215,25 @@ function DashboardPimpinan() {
     }
   }, [navigate]);
 
-  // Daftar teknisi lapangan asli
+  // Daftar teknisi lapangan asli (terdeduplikasi by ID agar tidak pernah muncul key ganda)
   const fieldTechnicians = useMemo(() => {
-    return users.filter(u =>
-      u.role === 'teknisi' &&
-      Number(u.id) !== 99 &&
-      !String(u.nama_lengkap || '').toLowerCase().includes('pool')
-    );
+    const uniqueMap = new Map();
+    (users || []).forEach(u => {
+      if (
+        u &&
+        u.id !== undefined &&
+        u.id !== null &&
+        u.role === 'teknisi' &&
+        Number(u.id) !== 99 &&
+        !String(u.nama_lengkap || '').toLowerCase().includes('pool')
+      ) {
+        const idKey = String(u.id);
+        if (!uniqueMap.has(idKey)) {
+          uniqueMap.set(idKey, u);
+        }
+      }
+    });
+    return Array.from(uniqueMap.values());
   }, [users]);
 
   // Helper normalisasi status tiket
@@ -935,6 +948,7 @@ function DashboardPimpinan() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setSelectedTrackingOdpId(null);
                                   setSelectedTrackingTaskId(currentTask.id);
                                   handleSetActiveMenu('tracking');
                                 }}
@@ -997,14 +1011,24 @@ function DashboardPimpinan() {
           {/* TAB 2: PUSAT KENDALI WEBGIS ODP */}
           {activeMenu === 'tracking' && (
             <div className="animate-in fade-in duration-200">
-              <WebGISTracking initialSelectedTaskId={selectedTrackingTaskId} />
+              <WebGISTracking
+                initialSelectedTaskId={selectedTrackingTaskId}
+                initialSelectedOdpId={selectedTrackingOdpId}
+              />
             </div>
           )}
 
           {/* TAB 2.5: TABEL INVENTARISASI ASET JARINGAN (ODP, TIANG FO, ODC) */}
           {activeMenu === 'tabel-odp' && (
             <div className="animate-in fade-in duration-200">
-              <TabelAsetJaringan hideHeader={true} onNavigateToWebGis={() => handleSetActiveMenu('tracking')} />
+              <TabelAsetJaringan
+                hideHeader={true}
+                onNavigateToWebGis={(item) => {
+                  setSelectedTrackingTaskId(null);
+                  setSelectedTrackingOdpId(item?.id ?? null);
+                  handleSetActiveMenu('tracking');
+                }}
+              />
             </div>
           )}
 

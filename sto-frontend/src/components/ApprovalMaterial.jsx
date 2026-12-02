@@ -32,7 +32,7 @@ function ApprovalMaterial({ hideHeader = false }) {
       const taskIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
         ? p.tugas_ids.map(Number)
         : (p.tugas_id ? [Number(p.tugas_id)] : []);
-      const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)));
+      const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)) || Number(t.id) === Number(p.tugas_id));
       const parentTask = parentTasks[0] || tugas.find(t => Number(t.id) === Number(p.tugas_id));
       const tech = users.find(u => Number(u.id) === Number(parentTask?.teknisi_id || p.teknisi_id)) || {
         nama_lengkap: p.teknisi_nama || 'Teknisi Lapangan'

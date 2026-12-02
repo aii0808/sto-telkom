@@ -366,10 +366,14 @@ export default function DashboardTeknisi() {
                     {rejectedRequests.map(rej => (
                       <div key={rej.id} className="p-3.5 rounded-2xl bg-slate-950/80 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="font-bold text-white text-xs flex items-center gap-1.5">
+                          <div className="font-bold text-white text-xs flex items-center gap-1.5 flex-wrap">
                             <span className="text-rose-400 font-mono">Permohonan #{rej.id}</span>
                             <span className="text-slate-500">•</span>
-                            <span>Tiket #{rej.tugas_id || '-'}</span>
+                            <span>
+                              {Array.isArray(rej.tugas_ids) && rej.tugas_ids.length > 1
+                                ? `Batch (${rej.tugas_ids.map(id => `#${id}`).join(', ')})`
+                                : `Tiket #${rej.tugas_id || '-'}`}
+                            </span>
                           </div>
                           <div className="text-rose-200 text-xs mt-1 bg-rose-950/40 p-2 rounded-xl border border-rose-500/20">
                             <strong>👉 Arahan Pimpinan:</strong> "{rej.catatan_pimpinan || 'Coba periksa lagi material yang diajukan dan sesuaikan kebutuhan lapangan.'}"
@@ -653,7 +657,10 @@ export default function DashboardTeknisi() {
 
                         {/* Status Alur Pengerjaan Lapangan Realistis */}
                         {(() => {
-                          const taskPerm = permohonan.find(p => Number(p.tugas_id) === Number(t.id) || (p.tugas_ids && p.tugas_ids.map(Number).includes(Number(t.id))));
+                          const taskPerm = permohonan.find(p =>
+                            p.status !== 'Rejected' &&
+                            ((Array.isArray(p.tugas_ids) ? p.tugas_ids.map(Number).includes(Number(t.id)) : false) || Number(p.tugas_id) === Number(t.id))
+                          );
                           const isApproved = taskPerm?.status === 'Approved';
                           const isReleased = taskPerm?.status === 'Released' || t.material_status === 'Dalam Perjalanan';
                           const isSelfSpliced = t.material_status === 'Splicing Mandiri (Tanpa Order Gudang)' || t.material_status === 'Tanpa Order Gudang';
@@ -946,9 +953,13 @@ export default function DashboardTeknisi() {
                         <button
                           type="button"
                           onClick={async () => {
-                            await claimTugas(t.id, user.id);
-                            setMobileTicketTab('sedang-dikerjakan');
-                            showToast(`Tiket #${t.id} berhasil Anda ambil! Segera ajukan permohonan material ke gudang.`, 'success');
+                            try {
+                              const claimed = await claimTugas(t.id, user.id);
+                              if (!claimed) return;
+                              setMobileTicketTab('sedang-dikerjakan');
+                            } catch {
+                              // Toast error HTTP sudah ditangani & ditampilkan di AppContext
+                            }
                           }}
                           className="w-full py-3 px-4 rounded-2xl bg-linear-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-blue-900/40 transition active:scale-98 cursor-pointer flex items-center justify-center gap-2"
                         >
@@ -1165,10 +1176,10 @@ export default function DashboardTeknisi() {
                     const taskIds = Array.isArray(req.tugas_ids) && req.tugas_ids.length > 0
                       ? req.tugas_ids.map(Number)
                       : (req.tugas_id ? [Number(req.tugas_id)] : []);
-                    const tasks = tugas.filter(t => taskIds.includes(Number(t.id)));
+                    const tasks = tugas.filter(t => taskIds.includes(Number(t.id)) || Number(t.id) === Number(req.tugas_id));
                     const task = tasks[0] || tugas.find(t => Number(t.id) === Number(req.tugas_id));
                     const cust = parseTaskDetails(task);
-                    const isBatch = Array.isArray(req.tugas_ids) && req.tugas_ids.length > 1;
+                    const isBatch = taskIds.length > 1;
                     const details = detailPermohonan.filter(d => Number(d.permohonan_id) === Number(req.id));
                     const isApproved = req.status === 'Approved';
                     const isReleased = req.status === 'Released';
@@ -1193,19 +1204,37 @@ export default function DashboardTeknisi() {
                             <h2 className={`font-bold text-sm ${isDark ? 'text-white' : 'text-slate-900'} mt-1 flex items-center gap-1.5 flex-wrap`}>
                               <span>
                                 {isBatch
-                                  ? `Batch (${req.tugas_ids.map(id => `#${id}`).join(', ')})`
+                                  ? `Batch (${taskIds.map(id => `#${id}`).join(', ')})`
                                   : `Tiket #${req.tugas_id || task?.id || '-'}`}
                               </span>
                               <span className="text-slate-500">•</span>
                               <span className={`capitalize font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                                {isBatch ? `${cust.name} dkk` : cust.name}
+                                {isBatch && tasks.length > 1
+                                  ? tasks.map(t => parseTaskDetails(t).name).filter(Boolean).join(', ')
+                                  : (isBatch ? `${cust.name} dkk` : cust.name)}
                               </span>
                             </h2>
-                            {cust.address && (
-                              <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-1 min-w-0">
-                                <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                <span className="truncate block max-w-full" title={cust.address}>{cust.address}</span>
+                            {isBatch && tasks.length > 1 ? (
+                              <div className="space-y-0.5 text-xs text-slate-400 mt-1">
+                                {tasks.map(t => {
+                                  const tc = parseTaskDetails(t);
+                                  return (
+                                    <div key={t.id} className="flex items-start gap-1.5 min-w-0">
+                                      <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                                      <span className="break-words">
+                                        <strong className="font-mono text-slate-300">#{t.id}</strong>: {tc.address}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
+                            ) : (
+                              cust.address && (
+                                <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-1 min-w-0">
+                                  <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                  <span className="truncate block max-w-full" title={cust.address}>{cust.address}</span>
+                                </div>
+                              )
                             )}
                           </div>
                           <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap inline-flex items-center gap-1 shrink-0 ${

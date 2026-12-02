@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   Send,
@@ -26,6 +26,7 @@ function FormTugas({ onCreated }) {
   const [pesan, setPesan] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
 
   const user = JSON.parse(localStorage.getItem('user')) || { id: 1, nama_lengkap: 'Robby Permana Putra' };
 
@@ -51,8 +52,9 @@ function FormTugas({ onCreated }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isSubmitting) return; // Cegah double submit dari klik cepat
+    if (isSubmitting || submitLockRef.current) return; // Guard sinkron + React state cegah double submit
 
+    submitLockRef.current = true;
     setError('');
     setPesan('');
     setIsSubmitting(true);
@@ -94,6 +96,7 @@ function FormTugas({ onCreated }) {
     } catch (err) {
       setError('Gagal menyiarkan tiket: ' + (err.message || 'Terjadi kesalahan sistem'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -273,6 +276,7 @@ function FormTugas({ onCreated }) {
         <button
           type="submit"
           disabled={isSubmitting}
+          aria-busy={isSubmitting}
           className="w-full py-3.5 px-4 rounded-2xl bg-linear-to-r from-rose-700 via-rose-600 to-rose-700 hover:from-rose-600 hover:to-rose-500 text-white font-extrabold text-xs shadow-xl shadow-rose-900/30 transition active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isSubmitting ? (

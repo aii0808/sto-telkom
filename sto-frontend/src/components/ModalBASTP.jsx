@@ -37,7 +37,14 @@ import {
 
 export default function ModalBASTP({ task, onClose }) {
   const { isDark } = useTheme();
-  const { tugas = [] } = useApp();
+  const {
+    tugas = [],
+    users = [],
+    odp = [],
+    permohonan = [],
+    detailPermohonan = [],
+    barang = []
+  } = useApp();
 
   // 1. Deteksi apakah ini penugasan borongan kolektif (Batch Multi-Pelanggan)
   const isBatch = Boolean(
@@ -80,17 +87,89 @@ export default function ModalBASTP({ task, onClose }) {
     const year = new Date().getFullYear();
     const taskIdClean = String(tItem.id || idx + 1).padStart(4, '0');
 
+    // Lookup Teknisi Pelaksana berdasarkan task.teknisi_id -> array users
+    const rawTeknisiId = tItem.teknisi_id ?? task?.teknisi_id;
+    const hasTeknisiId =
+      rawTeknisiId !== undefined &&
+      rawTeknisiId !== null &&
+      String(rawTeknisiId).trim() !== '';
+    const matchedTeknisi = hasTeknisiId
+      ? (users || []).find(u => String(u.id) === String(rawTeknisiId))
+      : null;
+    const teknisiNama = matchedTeknisi
+      ? (matchedTeknisi.nama_lengkap || matchedTeknisi.nama || matchedTeknisi.name)
+      : (tItem.teknisi_nama ||
+        existing?.teknisi_nama ||
+        (hasTeknisiId ? `Teknisi #${rawTeknisiId}` : 'Petugas Lapangan STO'));
+
+    // Lookup Kode ODP resmi berdasarkan task.odp_id -> array odp
+    const rawOdpRef = tItem.odp_id ?? existing?.odp_id;
+    const hasOdpRef =
+      rawOdpRef !== undefined &&
+      rawOdpRef !== null &&
+      String(rawOdpRef).trim() !== '';
+    const matchedOdp = hasOdpRef
+      ? (odp || []).find(o =>
+          String(o.id) === String(rawOdpRef) ||
+          (o.kode_odp && String(o.kode_odp).toLowerCase() === String(tItem.odp_kode || rawOdpRef).toLowerCase()) ||
+          (o.nama_odp && String(o.nama_odp).toLowerCase() === String(tItem.odp_kode || rawOdpRef).toLowerCase())
+        )
+      : null;
+    const odpLabel =
+      tItem.odp_kode ||
+      existing?.odp_kode ||
+      matchedOdp?.kode_odp ||
+      matchedOdp?.nama_odp ||
+      (hasOdpRef
+        ? (/^\d+$/.test(String(rawOdpRef).trim())
+          ? `ODP #${String(rawOdpRef).trim()}`
+          : String(rawOdpRef).trim())
+        : null);
+
+    // Sanitasi parameter teknis legacy (tanpa nilai sintetis/dummy)
+    const rawPort = tItem.port_odp ?? existing?.port_odp ?? null;
+    const portOdp =
+      rawPort !== null &&
+      rawPort !== undefined &&
+      String(rawPort).trim() !== '' &&
+      String(rawPort).trim() !== '-'
+        ? String(rawPort).trim()
+        : null;
+
+    const rawRedaman = tItem.redaman_dbm ?? existing?.redaman_dbm ?? null;
+    const redamanDbm =
+      rawRedaman !== null &&
+      rawRedaman !== undefined &&
+      String(rawRedaman).trim() !== '' &&
+      String(rawRedaman).trim() !== '-'
+        ? String(rawRedaman).trim()
+        : null;
+
+    const rawSn = tItem.sn_ont ?? existing?.sn_ont ?? null;
+    const snOnt =
+      rawSn !== null &&
+      rawSn !== undefined &&
+      String(rawSn).trim() !== '' &&
+      String(rawSn).trim() !== '-'
+        ? String(rawSn).trim()
+        : null;
+
+    const waktuClosing =
+      tItem.waktu_selesai || existing?.waktu_closing || existing?.waktu_selesai || null;
+
     return {
       nomor_bastp: existing?.nomor_bastp || `BASTP/TA-PYK/${year}/${taskIdClean}`,
-      odp_id: tItem.odp_kode || tItem.odp_id || existing?.odp_id || 'ODP-PYK-FA/014',
-      port_odp: tItem.port_odp || existing?.port_odp || '03',
-      redaman_dbm: tItem.redaman_dbm || existing?.redaman_dbm || '-18.5',
-      sn_ont: tItem.sn_ont || existing?.sn_ont || `ZTEGC8B90${String(tItem.id || idx + 1).padStart(3, '0')}`,
+      odp_id: odpLabel,
+      odp_label: odpLabel,
+      port_odp: portOdp,
+      redaman_dbm: redamanDbm,
+      sn_ont: snOnt,
+      teknisi_nama: teknisiNama,
       pelanggan_nama: cust.name || tItem.pelanggan_nama || 'Pelanggan Telkom',
-      pelanggan_telp: cust.telp || tItem.pelanggan_telp || '0812-3456-7890',
+      pelanggan_telp: cust.telp || tItem.pelanggan_telp || '-',
       lokasi: cust.address || tItem.lokasi || 'Koto Nan IV, Payakumbuh',
-      waktu_closing: tItem.waktu_selesai || existing?.waktu_closing || new Date().toISOString().slice(0, 16).replace('T', ' '),
-      catatan_teknisi: tItem.catatan_selesai || tItem.catatan || existing?.catatan_teknisi || 'Instalasi selesai, sinyal optik stabil dan lolos uji QC Telkom.',
+      waktu_closing: waktuClosing,
+      catatan_teknisi: tItem.catatan_selesai || tItem.catatan || existing?.catatan_teknisi || null,
       foto_bukti: tItem.foto_bukti || existing?.foto_bukti || null,
       foto_sn: tItem.foto_sn || existing?.foto_sn || tItem.bastp?.foto_sn || null,
       foto_opm: tItem.foto_opm || existing?.foto_opm || tItem.bastp?.foto_opm || null,
@@ -99,11 +178,11 @@ export default function ModalBASTP({ task, onClose }) {
       kelebihan_material: tItem.kelebihan_material || existing?.kelebihan_material || null,
       jenis_kerja: tItem.jenis_kerja || task.jenis_kerja || 'Pasang Baru (PSB)',
       reconciliation: (() => {
+        const hasLeftover = tItem.kelebihan_material?.ada || existing?.kelebihan_material?.ada || false;
         const rawRec = tItem.reconciliation || existing?.reconciliation;
         if (Array.isArray(rawRec) && rawRec.length > 0) {
           return rawRec.map(item => {
             // Jika teknisi memilih tidak ada sisa barang, kunci sisa = 0 dan terpakai = diambil
-            const hasLeftover = tItem.kelebihan_material?.ada || existing?.kelebihan_material?.ada || false;
             if (!hasLeftover) {
               return {
                 ...item,
@@ -114,23 +193,57 @@ export default function ModalBASTP({ task, onClose }) {
             return item;
           });
         }
-        return [
-          {
-            nama_barang: 'Kabel Dropcore 1 Core (FO)',
-            jumlah_diambil: 150,
-            jumlah_terpakai: 150,
-            jumlah_sisa: 0,
-            satuan: 'meter'
-          },
-          {
-            nama_barang: 'Modem ONT GPON Wi-Fi (ZTE F670L)',
-            jumlah_diambil: 1,
-            jumlah_terpakai: 1,
-            jumlah_sisa: 0,
-            satuan: 'unit',
-            sn: tItem.sn_ont || existing?.sn_ont || `ZTEGC8B90${String(tItem.id || idx + 1).padStart(3, '0')}`
-          }
-        ];
+
+        // Lookup permohonan & detail_permohonan riil yang terhubung ke tiket ini
+        const numericTaskId = Number(tItem.id);
+        if (Number.isNaN(numericTaskId)) return [];
+
+        const linkedPermohonan = (permohonan || []).filter(p => {
+          if (!p) return false;
+          const st = String(p.status || '').toLowerCase();
+          if (st === 'rejected' || st === 'ditolak') return false;
+          const matchBatch = Array.isArray(p.tugas_ids) && p.tugas_ids.map(Number).includes(numericTaskId);
+          const matchSingle = p.tugas_id !== undefined && p.tugas_id !== null && Number(p.tugas_id) === numericTaskId;
+          return matchBatch || matchSingle;
+        });
+
+        if (linkedPermohonan.length === 0) {
+          return [];
+        }
+
+        const aggregatedMap = new Map();
+        linkedPermohonan.forEach(p => {
+          const isBatchReq = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 1;
+          const details = (detailPermohonan || []).filter(d => Number(d.permohonan_id) === Number(p.id));
+          details.forEach(d => {
+            const qtyMinta = Number(d.jumlah_minta) || 0;
+            if (qtyMinta <= 0) return;
+
+            const item = (barang || []).find(b => Number(b.id) === Number(d.barang_id));
+            const itemName = item?.nama_barang || d.nama_barang || `Material #${d.barang_id}`;
+            const itemSatuan = item?.satuan || d.satuan || 'unit';
+            const isOnt = /ont|modem/i.test(itemName);
+            const mapKey = String(d.barang_id);
+
+            if (!aggregatedMap.has(mapKey)) {
+              aggregatedMap.set(mapKey, {
+                barang_id: d.barang_id,
+                nama_barang: isBatchReq ? `${itemName} (Batch ${p.tugas_ids.length} Tiket)` : itemName,
+                satuan: itemSatuan,
+                jumlah_diambil: qtyMinta,
+                jumlah_terpakai: qtyMinta,
+                jumlah_sisa: 0,
+                sn: isOnt ? snOnt : null
+              });
+            } else {
+              const existingRow = aggregatedMap.get(mapKey);
+              existingRow.jumlah_diambil += qtyMinta;
+              existingRow.jumlah_terpakai += qtyMinta;
+            }
+          });
+        });
+
+        return Array.from(aggregatedMap.values());
       })()
     };
   };
@@ -205,6 +318,15 @@ export default function ModalBASTP({ task, onClose }) {
         <div className="printable-bastp flex-1 overflow-y-auto p-4 sm:p-6 space-y-8 text-xs bg-slate-100 dark:bg-slate-950/60">
           {customerList.map((cTask, cIdx) => {
             const bastp = getBastpData(cTask, cIdx);
+            const docPhotoCount = [bastp.foto_sn, bastp.foto_opm, bastp.foto_rumah].filter(Boolean).length;
+            const isLegacyPhotoOnly = docPhotoCount === 1 && !bastp.foto_sn && !bastp.foto_opm && Boolean(bastp.foto_rumah);
+            const docStatusLabel = docPhotoCount === 3
+              ? '3/3 Dokumentasi Fisik Terverifikasi'
+              : isLegacyPhotoOnly
+              ? '1/3 Dokumentasi Fisik (Data Legacy)'
+              : docPhotoCount > 0
+              ? `${docPhotoCount}/3 Dokumentasi Fisik Terverifikasi`
+              : '0/3 Dokumentasi Fisik Belum Tersedia';
 
             return (
               <div
@@ -219,7 +341,7 @@ export default function ModalBASTP({ task, onClose }) {
                       <span className="text-[7px] font-bold tracking-tighter opacity-90 mt-0.5">TELKOM</span>
                     </div>
                     <div>
-                      <h1 className="text-sm sm:text-base font-black tracking-tight uppercase text-slate-900 print-text-dark">
+                      <h1 className="text-sm sm:text-base font-black tracking-wide uppercase text-slate-900 print-text-dark">
                         PT TELKOM AKSES (PERSERO)
                       </h1>
                       <div className="text-[11px] font-bold text-rose-600 uppercase tracking-wide">
@@ -240,7 +362,7 @@ export default function ModalBASTP({ task, onClose }) {
                       {bastp.nomor_bastp}
                     </div>
                     <div className="text-[10px] text-slate-600 print-text-dark">
-                      Closing: <strong>{bastp.waktu_closing}</strong>
+                      Closing: <strong>{bastp.waktu_closing || 'Belum tercatat (Data Legacy)'}</strong>
                     </div>
                     {customerList.length > 1 && (
                       <span className="inline-block mt-0.5 px-2 py-0.2 rounded text-[9px] font-bold bg-purple-500/10 text-purple-700 border border-purple-500/30">
@@ -298,17 +420,31 @@ export default function ModalBASTP({ task, onClose }) {
                     <div className="space-y-1 pt-0.5 text-[11px]">
                       <div className="flex justify-between border-b pb-0.5 border-slate-200">
                         <span className="text-slate-500">ODP / Port:</span>
-                        <strong className="font-mono text-rose-600">{bastp.odp_id} (Port {bastp.port_odp})</strong>
+                        {bastp.odp_label || bastp.port_odp ? (
+                          <strong className="font-mono text-rose-600">
+                            {bastp.odp_label || '-'} {bastp.port_odp ? `(Port ${bastp.port_odp})` : '(Port -)'}
+                          </strong>
+                        ) : (
+                          <span className="text-slate-500 italic">Belum tercatat (Data Legacy)</span>
+                        )}
                       </div>
                       <div className="flex justify-between border-b pb-0.5 border-slate-200">
                         <span className="text-slate-500">Redaman Optik (OPM):</span>
-                        <strong className="font-mono text-emerald-600 font-bold">
-                          {bastp.redaman_dbm} dBm (Lolos QC Telkom)
-                        </strong>
+                        {bastp.redaman_dbm ? (
+                          <strong className="font-mono text-emerald-600 font-bold">
+                            {bastp.redaman_dbm} dBm (Lolos QC Telkom)
+                          </strong>
+                        ) : (
+                          <span className="text-slate-500 italic">Belum tercatat (Data Legacy)</span>
+                        )}
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">SN Barcode ONT:</span>
-                        <strong className="font-mono text-purple-600 font-black">{bastp.sn_ont}</strong>
+                        {bastp.sn_ont ? (
+                          <strong className="font-mono text-purple-600 font-black">{bastp.sn_ont}</strong>
+                        ) : (
+                          <span className="text-slate-500 italic">Belum tercatat (Data Legacy)</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -321,9 +457,15 @@ export default function ModalBASTP({ task, onClose }) {
                       <Package className="w-3 h-3 text-amber-600" />
                       <span>Rincian Pemakaian Material Riil (Consumed):</span>
                     </span>
-                    <span className="text-[9px] font-bold px-2 py-0.2 rounded-full bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
-                      Status: Resmi Terpasang di Pelanggan
-                    </span>
+                    {bastp.reconciliation && bastp.reconciliation.length > 0 ? (
+                      <span className="text-[9px] font-bold px-2 py-0.2 rounded-full bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
+                        Status: Resmi Terpasang di Pelanggan
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-bold px-2 py-0.2 rounded-full bg-slate-100 text-slate-600 border border-slate-300">
+                        Data Material Tidak Tersedia
+                      </span>
+                    )}
                   </div>
 
                   <div className="overflow-x-auto rounded-xl border border-slate-300">
@@ -339,33 +481,41 @@ export default function ModalBASTP({ task, onClose }) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 text-slate-800">
-                        {bastp.reconciliation?.map((m, mIdx) => (
-                          <tr key={mIdx}>
-                            <td className="py-1 px-2.5 font-mono text-slate-500 border-r border-slate-200 font-bold">{mIdx + 1}</td>
-                            <td className="py-1 px-2.5 border-r border-slate-200">
-                              <strong className="block text-slate-900 print-text-dark">{m.nama_barang}</strong>
-                              {m.sn && (
-                                <span className="text-[9px] font-mono text-purple-600 font-bold">
-                                  SN: {m.sn}
+                        {bastp.reconciliation && bastp.reconciliation.length > 0 ? (
+                          bastp.reconciliation.map((m, mIdx) => (
+                            <tr key={mIdx}>
+                              <td className="py-1 px-2.5 font-mono text-slate-500 border-r border-slate-200 font-bold">{mIdx + 1}</td>
+                              <td className="py-1 px-2.5 border-r border-slate-200">
+                                <strong className="block text-slate-900 print-text-dark">{m.nama_barang}</strong>
+                                {m.sn && (
+                                  <span className="text-[9px] font-mono text-purple-600 font-bold">
+                                    SN: {m.sn}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1 px-2 text-center font-mono border-r border-slate-200">
+                                {m.jumlah_diambil} {m.satuan}
+                              </td>
+                              <td className="py-1 px-2 text-center font-mono font-black text-emerald-600 border-r border-slate-200">
+                                {m.jumlah_terpakai} {m.satuan}
+                              </td>
+                              <td className="py-1 px-2 text-center font-mono font-bold text-amber-600 border-r border-slate-200">
+                                {m.jumlah_sisa || 0} {m.satuan}
+                              </td>
+                              <td className="py-1 px-2.5 text-right">
+                                <span className="text-[9px] font-bold text-emerald-600">
+                                  TERPASANG
                                 </span>
-                              )}
-                            </td>
-                            <td className="py-1 px-2 text-center font-mono border-r border-slate-200">
-                              {m.jumlah_diambil} {m.satuan}
-                            </td>
-                            <td className="py-1 px-2 text-center font-mono font-black text-emerald-600 border-r border-slate-200">
-                              {m.jumlah_terpakai} {m.satuan}
-                            </td>
-                            <td className="py-1 px-2 text-center font-mono font-bold text-amber-600 border-r border-slate-200">
-                              {m.jumlah_sisa || 0} {m.satuan}
-                            </td>
-                            <td className="py-1 px-2.5 text-right">
-                              <span className="text-[9px] font-bold text-emerald-600">
-                                TERPASANG
-                              </span>
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="py-3 px-3 text-center text-slate-500 italic">
+                              Tidak ada pemakaian material gudang / data legacy belum tercatat
                             </td>
                           </tr>
-                        ))}
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -375,7 +525,11 @@ export default function ModalBASTP({ task, onClose }) {
                 <div className="p-2 rounded-xl border bg-slate-50 border-slate-200 space-y-1.5">
                   <div className="grid grid-cols-3 gap-2">
                     <div className="space-y-0.5">
-                      <div className="aspect-square w-full rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/50 flex items-center justify-center">
+                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                        bastp.foto_sn
+                          ? 'border border-slate-300 bg-slate-50'
+                          : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
+                      }`}>
                         {bastp.foto_sn ? (
                           <img
                             src={bastp.foto_sn}
@@ -383,19 +537,24 @@ export default function ModalBASTP({ task, onClose }) {
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
+                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
                             <Barcode className="w-6 h-6 text-purple-600 mb-0.5" />
-                            <span className="text-[8px] font-bold text-slate-700">Foto Barcode SN</span>
+                            <span className="text-[8px] font-bold text-slate-600">Foto Barcode SN</span>
+                            <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
                         )}
                       </div>
-                      <span className="block text-[8px] font-mono text-center text-slate-600 font-bold truncate">
-                        SN: {bastp.sn_ont}
+                      <span className={`block text-[8px] font-mono text-center font-bold truncate ${bastp.sn_ont ? 'text-slate-600' : 'text-slate-500'}`}>
+                        {bastp.sn_ont ? `SN: ${bastp.sn_ont}` : 'SN: -'}
                       </span>
                     </div>
 
                     <div className="space-y-0.5">
-                      <div className="aspect-square w-full rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/50 flex items-center justify-center">
+                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                        bastp.foto_opm
+                          ? 'border border-slate-300 bg-slate-50'
+                          : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
+                      }`}>
                         {bastp.foto_opm ? (
                           <img
                             src={bastp.foto_opm}
@@ -403,19 +562,24 @@ export default function ModalBASTP({ task, onClose }) {
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
+                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
                             <Radio className="w-6 h-6 text-emerald-600 mb-0.5" />
-                            <span className="text-[8px] font-bold text-slate-700">Layar Ukur OPM</span>
+                            <span className="text-[8px] font-bold text-slate-600">Layar Ukur OPM</span>
+                            <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
                         )}
                       </div>
-                      <span className="block text-[8px] font-mono text-center text-emerald-700 font-bold">
-                        OPM: {bastp.redaman_dbm} dBm
+                      <span className={`block text-[8px] font-mono text-center font-bold ${bastp.redaman_dbm ? 'text-emerald-700' : 'text-slate-500'}`}>
+                        {bastp.redaman_dbm ? `OPM: ${bastp.redaman_dbm} dBm` : 'OPM: -'}
                       </span>
                     </div>
 
                     <div className="space-y-0.5">
-                      <div className="aspect-square w-full rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/50 flex items-center justify-center">
+                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                        bastp.foto_rumah
+                          ? 'border border-slate-300 bg-slate-50'
+                          : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
+                      }`}>
                         {bastp.foto_rumah ? (
                           <img
                             src={bastp.foto_rumah}
@@ -423,9 +587,10 @@ export default function ModalBASTP({ task, onClose }) {
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
+                          <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
                             <Camera className="w-6 h-6 text-sky-600 mb-0.5" />
-                            <span className="text-[8px] font-bold text-slate-700">Foto Pelanggan</span>
+                            <span className="text-[8px] font-bold text-slate-600">Foto Pelanggan</span>
+                            <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
                         )}
                       </div>
@@ -435,12 +600,22 @@ export default function ModalBASTP({ task, onClose }) {
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-slate-200">
-                    <span className="font-bold text-emerald-600 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>3 Dokumentasi Fisik Lapangan Terverifikasi</span>
+                    <span className={`font-bold flex items-center gap-1 ${
+                      docPhotoCount === 3
+                        ? 'text-emerald-600'
+                        : docPhotoCount > 0
+                        ? 'text-amber-600'
+                        : 'text-slate-500'
+                    }`}>
+                      {docPhotoCount === 3 ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : (
+                        <Camera className="w-3 h-3" />
+                      )}
+                      <span>{docStatusLabel}</span>
                     </span>
-                    <span className="text-slate-500 italic truncate max-w-[220px]" title={bastp.catatan_teknisi}>
-                      "{bastp.catatan_teknisi}"
+                    <span className="text-slate-500 italic truncate max-w-[220px]" title={bastp.catatan_teknisi || 'Tanpa catatan tambahan'}>
+                      {bastp.catatan_teknisi ? `"${bastp.catatan_teknisi}"` : 'Catatan: Data closing legacy (-)'}
                     </span>
                   </div>
                 </div>
@@ -496,7 +671,7 @@ export default function ModalBASTP({ task, onClose }) {
                   <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
                     <div className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">Teknisi Pelaksana</div>
                     <div className="h-10 flex items-center justify-center border-y border-dashed border-slate-300 my-0.5 font-bold text-[11px] text-rose-600">
-                      ( Petugas Lapangan STO )
+                      ( {bastp.teknisi_nama} )
                     </div>
                     <p className="text-[9px] text-slate-500">Unit Provisioning &amp; Maintenance</p>
                   </div>

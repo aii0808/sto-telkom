@@ -8,8 +8,8 @@ Dokumen ini berisi panduan resmi langkah demi langkah untuk menghubungkan **Bot 
 
 * **Username Bot:** `@sto_pyk_bot`
 * **Nama Bot:** `sto_pyk`
-* **Token Bot:** `8893464249:AAFhp-jmadAfKHrYfM56EzWyLN2d9_iaMm4`
-* **Group ID Aktif:** `-1003981401195` (Nama Grup: `STO Beta`)
+* **Token Bot:** `YOUR_TELEGRAM_BOT_TOKEN_HERE`
+* **Group ID Aktif:** `-100XXXXXXXXXX` (Contoh Grup: `STO Beta`)
 
 ---
 
@@ -40,7 +40,7 @@ Supaya bot leluasa menyiarkan pesan dan mengelola inline button tanpa pembatasan
 
 ## 3. Cara Mendapatkan Chat ID / Group ID Telegram
 
-Jika membuat grup baru, Group ID-nya akan berbeda dari `-1003981401195`. Berikut 3 cara mudah mengetahuinya:
+Jika membuat grup baru, Group ID-nya akan berbeda dari contoh `-100XXXXXXXXXX`. Berikut 3 cara mudah mengetahuinya:
 
 ### Cara A: Melalui Endpoint Sistem STO (Paling Mudah)
 1. Kirim pesan sembarang di dalam grup (misal: "Halo bot STO").
@@ -58,8 +58,8 @@ Jika membuat grup baru, Group ID-nya akan berbeda dari `-1003981401195`. Berikut
 
 ### Cara C: Melalui Telegram Web (web.telegram.org)
 1. Buka grup Anda di Telegram Web browser.
-2. Perhatikan URL di address bar, contoh: `https://web.telegram.org/a/#-1003981401195`.
-3. Bagian `-1003981401195` adalah Group ID grup tersebut.
+2. Perhatikan URL di address bar, contoh: `https://web.telegram.org/a/#-100XXXXXXXXXX`.
+3. Bagian `-100XXXXXXXXXX` adalah Group ID grup tersebut.
 
 ---
 
@@ -73,8 +73,10 @@ SUPABASE_URL=https://tguizphzmquqsuezjphr.supabase.co
 SUPABASE_KEY=sb_publishable_Uau4leBbn8gHPo_acRwCTQ_Oq296jhM
 
 # Konfigurasi Bot Telegram Resmi
-TELEGRAM_TOKEN=8893464249:AAFhp-jmadAfKHrYfM56EzWyLN2d9_iaMm4
-TELEGRAM_GROUP_ID=-1003981401195
+TELEGRAM_TOKEN=YOUR_TELEGRAM_BOT_TOKEN_HERE
+TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN_HERE
+TELEGRAM_GROUP_ID=-100XXXXXXXXXX
+TELEGRAM_CHAT_ID=-100XXXXXXXXXX
 
 APP_FRONTEND_URL=https://sto-telkom.vercel.app
 ```

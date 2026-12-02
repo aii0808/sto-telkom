@@ -55,7 +55,7 @@ export default function CetakSuratPermohonan({ initialRequestId = null }) {
   const taskIds = Array.isArray(activeRequest?.tugas_ids) && activeRequest.tugas_ids.length > 0
     ? activeRequest.tugas_ids.map(Number)
     : (activeRequest?.tugas_id ? [Number(activeRequest.tugas_id)] : []);
-  const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)));
+  const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)) || Number(t.id) === Number(activeRequest?.tugas_id));
   const activeTask = parentTasks[0] || tugas.find(t => Number(t.id) === Number(activeRequest?.tugas_id));
   const activeTech = users.find(u => Number(u.id) === Number(activeTask?.teknisi_id || activeRequest?.teknisi_id)) || effectiveUser;
   const activePimpinan = users.find(u => Number(u.id) === Number(activeTask?.pimpinan_id)) || users.find(u => u.role === 'pimpinan');
@@ -165,7 +165,12 @@ export default function CetakSuratPermohonan({ initialRequestId = null }) {
                 SPB/TA-PYK/{new Date().getFullYear()}/{String(activeRequest.id).padStart(4, '0')}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 print-text-dark mt-0.5">
-                Ref. Permohonan: <strong>#{activeRequest.id}</strong> &bull; Tiket: <strong>#{activeTask?.id || activeRequest.tugas_id || '-'}</strong>
+                Ref. Permohonan: <strong>#{activeRequest.id}</strong> &bull;{' '}
+                {isBatch ? (
+                  <>Batch Tiket: <strong>{taskIds.map(id => `#${id}`).join(', ')}</strong></>
+                ) : (
+                  <>Tiket: <strong>#{activeTask?.id || activeRequest.tugas_id || '-'}</strong></>
+                )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 print-text-dark mt-0.5">
                 Tanggal: <strong>{activeRequest.waktu_request || new Date().toISOString().split('T')[0]}</strong>
@@ -207,21 +212,33 @@ export default function CetakSuratPermohonan({ initialRequestId = null }) {
                     <span className="text-slate-500 font-bold">Jenis Pekerjaan:</span>
                     <strong>{activeTask?.jenis_kerja || 'Pasang Baru / Perbaikan'} {isBatch ? '(Borongan Multi-Pelanggan)' : ''}</strong>
                   </div>
-                  <div className="flex justify-between border-b pb-1 border-slate-200 dark:border-slate-800">
-                    <span className="text-slate-500 font-bold">Nama Pelanggan:</span>
-                    <strong>
+                  <div className="flex flex-col sm:flex-row sm:justify-between gap-1 border-b pb-1 border-slate-200 dark:border-slate-800">
+                    <span className="text-slate-500 font-bold shrink-0">Nama Pelanggan:</span>
+                    <strong className={isBatch ? 'sm:text-right whitespace-normal break-words leading-snug' : 'sm:text-right'}>
                       {isBatch
-                        ? parentTasks.map(t => parseTaskDetails(t).name).filter(Boolean).join(', ')
+                        ? parentTasks.map(t => `#${t.id} ${parseTaskDetails(t).name}`).filter(Boolean).join(', ')
                         : (parseTaskDetails(activeTask).name || activeTask?.pelanggan_nama || 'Pelanggan Telkom')}
                     </strong>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex flex-col gap-1">
                     <span className="text-slate-500 font-bold">Alamat Lokasi:</span>
-                    <span className="text-right truncate max-w-[200px]" title={isBatch ? parentTasks.map(t => `#${t.id}: ${parseTaskDetails(t).address}`).join(' | ') : (parseTaskDetails(activeTask).address || activeTask?.lokasi)}>
-                      {isBatch
-                        ? parentTasks.map(t => `#${t.id}: ${parseTaskDetails(t).address}`).join(' | ')
-                        : (parseTaskDetails(activeTask).address || activeTask?.lokasi || 'Koto Nan IV Payakumbuh')}
-                    </span>
+                    {isBatch && parentTasks.length > 0 ? (
+                      <div className="space-y-1 text-[11px] whitespace-normal break-words leading-snug pl-2 border-l-2 border-rose-500/40">
+                        {parentTasks.map(t => {
+                          const tc = parseTaskDetails(t);
+                          return (
+                            <div key={t.id} className="whitespace-normal break-words">
+                              <strong className="font-mono text-rose-600 dark:text-rose-400 print-text-dark">#{t.id}</strong>{' '}
+                              <span className="font-semibold">({tc.name})</span>: {tc.address}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="whitespace-normal break-words">
+                        {parseTaskDetails(activeTask).address || activeTask?.lokasi || 'Koto Nan IV Payakumbuh'}
+                      </span>
+                    )}
                   </div>
                 </div>
 

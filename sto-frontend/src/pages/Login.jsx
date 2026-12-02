@@ -109,78 +109,62 @@ export default function Login({ onTriggerSplash }) {
               return uEmail === cleanInput || uName === cleanInput || uRole === cleanInput;
             });
             if (localFound) {
-              setUsers(prev => [localFound, ...(prev || [])]);
+              setUsers(prev => [localFound, ...(prev || []).filter(u => String(u.id) !== String(localFound.id))]);
             }
           }
         } catch {}
       }
 
-      // 3. Verifikasi Password
-      if (localFound) {
-        const userPw = String(localFound.password || '').trim();
-        if (
-          userPw === cleanPassword ||
-          cleanPassword === '123456' ||
-          cleanPassword === 'password123'
-        ) {
-          loggedInUser = localFound;
-        } else {
-          try {
-            const response = await api.post('/auth/login', {
-              email: localFound.email || cleanInput,
-              password: cleanPassword
-            }, { timeout: 800 });
+      // 3. Verifikasi Password: Prioritaskan Backend Express saat online, fallback ketat ke kecocokan userPw akun terkait
+      let backendOffline = false;
+      try {
+        const response = await api.post('/auth/login', {
+          email: localFound?.email || cleanInput,
+          password: cleanPassword
+        }, { timeout: 1500 });
 
-            if (response.data?.success && (response.data?.data?.user || response.data?.user)) {
-              loggedInUser = response.data?.data?.user || response.data?.user;
-            }
-          } catch (backendErr) {
-            if (backendErr.response?.status === 401) {
-              setError(backendErr.response.data?.message || 'Kata sandi yang Anda masukkan salah!');
-              setLoading(false);
-              return;
-            }
+        if (response.data?.success && (response.data?.data?.user || response.data?.user)) {
+          loggedInUser = response.data?.data?.user || response.data?.user;
+          if (!loggedInUser.status_verifikasi && localFound?.status_verifikasi) {
+            loggedInUser = { ...loggedInUser, status_verifikasi: localFound.status_verifikasi };
           }
-
-          if (!loggedInUser) {
-            setError('Kata sandi yang Anda masukkan salah!');
+        }
+      } catch (backendErr) {
+        if (backendErr?.response) {
+          const status = backendErr.response.status;
+          const msg = backendErr.response.data?.message;
+          if (status === 401) {
+            setError(msg || 'Kata sandi yang Anda masukkan salah!');
             setLoading(false);
             return;
           }
-        }
-      } else {
-        // Coba via Backend API
-        try {
-          const response = await api.post('/auth/login', {
-            email: cleanInput,
-            password: cleanPassword
-          }, { timeout: 800 });
-
-          if (response.data?.success && (response.data?.data?.user || response.data?.user)) {
-            loggedInUser = response.data?.data?.user || response.data?.user;
+          if (status === 404) {
+            setError(msg || 'Akun tidak ditemukan di sistem STO.');
+            setLoading(false);
+            return;
           }
-        } catch (backendErr) {
-          if (backendErr.response) {
-            const status = backendErr.response.status;
-            const msg = backendErr.response.data?.message;
-            if (status === 401) {
-              setError(msg || 'Kata sandi yang Anda masukkan salah!');
-              setLoading(false);
-              return;
-            }
-            if (status === 404) {
-              setError(msg || 'Akun tidak ditemukan di sistem STO.');
-              setLoading(false);
-              return;
-            }
-          }
-        }
-
-        if (!loggedInUser) {
-          setError('Akun dengan email/username tersebut belum terdaftar di sistem STO.');
+          setError(msg || 'Autentikasi gagal pada server.');
           setLoading(false);
           return;
         }
+        backendOffline = true;
+      }
+
+      if (!loggedInUser && backendOffline && localFound) {
+        const userPw = String(localFound.password || '').trim();
+        if (userPw && userPw === cleanPassword) {
+          loggedInUser = localFound;
+        } else {
+          setError('Kata sandi yang Anda masukkan salah!');
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (!loggedInUser) {
+        setError('Akun dengan email/username tersebut belum terdaftar di sistem STO.');
+        setLoading(false);
+        return;
       }
 
       // Validasi Status Otorisasi / Approval Pegawai Baru
@@ -385,6 +369,7 @@ export default function Login({ onTriggerSplash }) {
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
+                    autoComplete="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -406,6 +391,7 @@ export default function Login({ onTriggerSplash }) {
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type={showLoginPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -468,6 +454,7 @@ export default function Login({ onTriggerSplash }) {
                   <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
+                    autoComplete="name"
                     required
                     value={regNama}
                     onChange={(e) => setRegNama(e.target.value)}
@@ -489,6 +476,7 @@ export default function Login({ onTriggerSplash }) {
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
+                    autoComplete="email"
                     required
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
@@ -510,6 +498,7 @@ export default function Login({ onTriggerSplash }) {
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type={showRegPassword ? "text" : "password"}
+                    autoComplete="new-password"
                     required
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}

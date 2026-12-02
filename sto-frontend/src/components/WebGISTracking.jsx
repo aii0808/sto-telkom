@@ -10,14 +10,18 @@ import WebGISMap from './WebGISMap';
 import { useTheme } from '../context/ThemeContext';
 import { useApp } from '../context/AppContext';
 
-export default function WebGISTracking({ initialSelectedTaskId = null, onEditOdp = null }) {
+export default function WebGISTracking({
+  initialSelectedTaskId = null,
+  initialSelectedOdpId = null,
+  onEditOdp = null
+}) {
   const { isDark } = useTheme();
   const {
     odp = [],
     deleteOdp
   } = useApp();
 
-  const [selectedOdpId, setSelectedOdpId] = useState(null);
+  const [selectedOdpId, setSelectedOdpId] = useState(initialSelectedOdpId);
   const [selectedTugasId, setSelectedTugasId] = useState(initialSelectedTaskId);
 
   useEffect(() => {
@@ -25,6 +29,12 @@ export default function WebGISTracking({ initialSelectedTaskId = null, onEditOdp
       setSelectedTugasId(initialSelectedTaskId);
     }
   }, [initialSelectedTaskId]);
+
+  useEffect(() => {
+    if (initialSelectedOdpId != null) {
+      setSelectedOdpId(initialSelectedOdpId);
+    }
+  }, [initialSelectedOdpId]);
   const [odpToEdit, setOdpToEdit] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -264,7 +274,7 @@ export default function WebGISTracking({ initialSelectedTaskId = null, onEditOdp
             </div>
           ) : (
             filteredOdp.map((point) => {
-              const isSelected = selectedOdpId === point.id;
+              const isSelected = selectedOdpId != null && String(selectedOdpId) === String(point.id);
               const usedPort = Number(point.port_terpakai) || 0;
               const totalPort = Number(point.kapasitas_port) || 8;
               const availablePort = Math.max(0, totalPort - usedPort);

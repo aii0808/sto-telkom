@@ -233,6 +233,57 @@ function getOdpWilayah(point) {
   return 'Wilayah Payakumbuh Lainnya';
 }
 
+// Defensive Leaflet layer guards (cegah TypeError: Cannot use 'in' operator to search for '_leaflet_id' in undefined)
+const isValidLeafletLayer = (layer) => Boolean(layer && typeof layer === 'object');
+
+const safeHasLayer = (container, layer) => {
+  if (!container || !isValidLeafletLayer(layer) || typeof container.hasLayer !== 'function') {
+    return false;
+  }
+  try {
+    return container.hasLayer(layer);
+  } catch {
+    return false;
+  }
+};
+
+const safeAddLayer = (container, layer) => {
+  if (!container || !isValidLeafletLayer(layer) || typeof container.addLayer !== 'function') {
+    return;
+  }
+  try {
+    if (typeof container.hasLayer !== 'function' || !container.hasLayer(layer)) {
+      container.addLayer(layer);
+    }
+  } catch (err) {
+    console.warn('[WebGIS] safeAddLayer notice:', err?.message);
+  }
+};
+
+const safeRemoveLayer = (container, layer) => {
+  if (!container || !isValidLeafletLayer(layer) || typeof container.removeLayer !== 'function') {
+    return;
+  }
+  try {
+    if (typeof container.hasLayer !== 'function' || container.hasLayer(layer)) {
+      container.removeLayer(layer);
+    }
+  } catch (err) {
+    console.warn('[WebGIS] safeRemoveLayer notice:', err?.message);
+  }
+};
+
+const safeClearLayers = (group) => {
+  if (!group || typeof group !== 'object' || typeof group.clearLayers !== 'function') {
+    return;
+  }
+  try {
+    group.clearLayers();
+  } catch (err) {
+    console.warn('[WebGIS] safeClearLayers notice:', err?.message);
+  }
+};
+
 export default function WebGISMap({
   selectedOdpId = null,
   onSelectOdp = () => {},
@@ -252,10 +303,17 @@ export default function WebGISMap({
   const odpMarkersRef = useRef({});
   const taskMarkersRef = useRef({});
   const tempMarkerRef = useRef(null);
+  const pendingMoveEndRef = useRef(null);
+  const focusedOdpIdRef = useRef(null);
+  const onSelectOdpRef = useRef(onSelectOdp);
+  const onSelectTugasRef = useRef(onSelectTugas);
+  onSelectOdpRef.current = onSelectOdp;
+  onSelectTugasRef.current = onSelectTugas;
 
   const { isDark } = useTheme();
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isClusterMode, setIsClusterMode] = useState(true);
+  const [markersReadyVersion, setMarkersReadyVersion] = useState(0);
 
   const {
     odp = [],
@@ -408,14 +466,15 @@ export default function WebGISMap({
 
   // Apply Tile Layer
   const applyTileLayer = useCallback((map, layerKey) => {
+    if (!map || typeof map.addLayer !== 'function') return;
     const config = MAP_LAYERS[layerKey] || MAP_LAYERS.satellite;
 
     if (currentTileLayerRef.current) {
-      map.removeLayer(currentTileLayerRef.current);
+      safeRemoveLayer(map, currentTileLayerRef.current);
       currentTileLayerRef.current = null;
     }
     if (currentLabelLayerRef.current) {
-      map.removeLayer(currentLabelLayerRef.current);
+      safeRemoveLayer(map, currentLabelLayerRef.current);
       currentLabelLayerRef.current = null;
     }
 
@@ -427,7 +486,8 @@ export default function WebGISMap({
       updateWhenIdle: true,
       updateWhenZooming: false,
       crossOrigin: true
-    }).addTo(map);
+    });
+    safeAddLayer(map, tileLayer);
 
     currentTileLayerRef.current = tileLayer;
 
@@ -440,7 +500,8 @@ export default function WebGISMap({
         updateWhenIdle: true,
         crossOrigin: true,
         zIndex: 650
-      }).addTo(map);
+      });
+      safeAddLayer(map, labelLayer);
       currentLabelLayerRef.current = labelLayer;
     }
   }, []);
@@ -503,30 +564,47 @@ export default function WebGISMap({
 
     return () => {
       clearTimeout(resizeTimer);
-      if (tempMarkerRef.current && mapInstanceRef.current) {
-        mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+      const activeMap = mapInstanceRef.current;
+      if (activeMap) {
+        if (pendingMoveEndRef.current) {
+          activeMap.off('moveend', pendingMoveEndRef.current);
+          pendingMoveEndRef.current = null;
+        }
+        activeMap.off();
+      }
+      if (clusterGroupRef.current) {
+        safeClearLayers(clusterGroupRef.current);
+        safeRemoveLayer(layerGroupRef.current || activeMap, clusterGroupRef.current);
+        clusterGroupRef.current = null;
+      }
+      if (tempMarkerRef.current) {
+        safeRemoveLayer(activeMap, tempMarkerRef.current);
         tempMarkerRef.current = null;
       }
-      if (currentLabelLayerRef.current && mapInstanceRef.current) {
-        mapInstanceRef.current.removeLayer(currentLabelLayerRef.current);
+      if (currentLabelLayerRef.current) {
+        safeRemoveLayer(activeMap, currentLabelLayerRef.current);
         currentLabelLayerRef.current = null;
       }
-      if (currentTileLayerRef.current && mapInstanceRef.current) {
-        mapInstanceRef.current.removeLayer(currentTileLayerRef.current);
+      if (currentTileLayerRef.current) {
+        safeRemoveLayer(activeMap, currentTileLayerRef.current);
         currentTileLayerRef.current = null;
       }
       if (layerGroupRef.current) {
-        layerGroupRef.current.clearLayers();
+        safeClearLayers(layerGroupRef.current);
+        safeRemoveLayer(activeMap, layerGroupRef.current);
         layerGroupRef.current = null;
       }
       odpMarkersRef.current = {};
       taskMarkersRef.current = {};
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.off();
-        mapInstanceRef.current.remove();
+      if (activeMap) {
+        try {
+          activeMap.remove();
+        } catch (err) {
+          console.warn('[WebGIS] map remove notice:', err?.message);
+        }
         mapInstanceRef.current = null;
       }
-      if (mapRef.current && mapRef.current._leaflet_id) {
+      if (mapRef.current && '_leaflet_id' in mapRef.current) {
         delete mapRef.current._leaflet_id;
       }
     };
@@ -590,7 +668,7 @@ export default function WebGISMap({
     const safeLng = parseGpsCoord(rawLng, 100.624482).toFixed(6);
 
     if (tempMarkerRef.current && mapInstanceRef.current) {
-      mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+      safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
       tempMarkerRef.current = null;
     }
 
@@ -611,7 +689,7 @@ export default function WebGISMap({
   const handleClosePinpointModal = useCallback(() => {
     setShowPinpointModal(false);
     if (tempMarkerRef.current && mapInstanceRef.current) {
-      mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+      safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
       tempMarkerRef.current = null;
     }
   }, []);
@@ -648,7 +726,7 @@ export default function WebGISMap({
       if (e.key === 'Escape') {
         setIsPinpointMode(false);
         if (tempMarkerRef.current && mapInstanceRef.current) {
-          mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+          safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
           tempMarkerRef.current = null;
         }
         showToast('Mode Pinpoint dibatalkan', 'info');
@@ -674,7 +752,7 @@ export default function WebGISMap({
 
         // Hapus temporary preview marker lama jika ada
         if (tempMarkerRef.current && map) {
-          map.removeLayer(tempMarkerRef.current);
+          safeRemoveLayer(map, tempMarkerRef.current);
           tempMarkerRef.current = null;
         }
 
@@ -698,7 +776,8 @@ export default function WebGISMap({
         const tempMarker = L.marker([latFixed, lngFixed], {
           icon: tempIcon,
           zIndexOffset: 1000
-        }).addTo(map);
+        });
+        safeAddLayer(map, tempMarker);
 
         tempMarkerRef.current = tempMarker;
 
@@ -803,23 +882,124 @@ export default function WebGISMap({
     }
   };
 
+  // Helper fokus ke marker ODP secara aman (cegah error zoomToShowLayer & pastikan flyTo + popup tetap jalan saat marker/cluster baru mount)
+  const focusOdpMarkerSafely = useCallback((marker, targetLatLng = null, targetId = null) => {
+    const map = mapInstanceRef.current;
+    if (!map) return false;
+
+    if (pendingMoveEndRef.current) {
+      map.off('moveend', pendingMoveEndRef.current);
+      pendingMoveEndRef.current = null;
+    }
+
+    let resolvedLatLng = targetLatLng;
+    if (!resolvedLatLng && isValidLeafletLayer(marker) && typeof marker.getLatLng === 'function') {
+      resolvedLatLng = marker.getLatLng();
+    }
+    if (!resolvedLatLng && targetId != null) {
+      const odpRecord = (odp || []).find(o => String(o.id) === String(targetId));
+      if (odpRecord) {
+        const fLat = parseFloat(odpRecord.latitude);
+        const fLng = parseFloat(odpRecord.longitude);
+        if (isValidCoord(fLat, fLng)) {
+          resolvedLatLng = [fLat, fLng];
+        }
+      }
+    }
+
+    const cg = clusterGroupRef.current;
+    const canZoomCluster = Boolean(
+      isValidLeafletLayer(marker) &&
+      cg &&
+      cg._map &&
+      safeHasLayer(cg, marker) &&
+      typeof cg.zoomToShowLayer === 'function' &&
+      (marker._icon || marker.__parent)
+    );
+
+    if (canZoomCluster) {
+      try {
+        cg.zoomToShowLayer(marker, () => {
+          const activeMap = mapInstanceRef.current;
+          if (!activeMap) return;
+          const liveMarker = (targetId != null && odpMarkersRef.current[targetId]) || marker;
+          if (isValidLeafletLayer(liveMarker) && safeHasLayer(activeMap, liveMarker)) {
+            try {
+              liveMarker.openPopup();
+            } catch {}
+          }
+        });
+        return true;
+      } catch (err) {
+        console.warn('[WebGIS] zoomToShowLayer fallback:', err?.message);
+      }
+    }
+
+    // Fallback: bila marker belum masuk cluster / belum visible, tetapi koordinat valid dan peta siap -> flyTo(18) + buka popup setelah moveend
+    if (resolvedLatLng) {
+      const handleMoveEndOpenPopup = () => {
+        const activeMap = mapInstanceRef.current;
+        pendingMoveEndRef.current = null;
+        if (!activeMap) return;
+        activeMap.off('moveend', handleMoveEndOpenPopup);
+
+        const liveMarker = (targetId != null && odpMarkersRef.current[targetId]) || marker;
+        if (isValidLeafletLayer(liveMarker) && safeHasLayer(activeMap, liveMarker)) {
+          try {
+            liveMarker.openPopup();
+          } catch {}
+          return;
+        }
+
+        const liveCg = clusterGroupRef.current;
+        if (
+          isValidLeafletLayer(liveMarker) &&
+          liveCg &&
+          liveCg._map &&
+          safeHasLayer(liveCg, liveMarker) &&
+          typeof liveCg.zoomToShowLayer === 'function' &&
+          (liveMarker._icon || liveMarker.__parent)
+        ) {
+          try {
+            liveCg.zoomToShowLayer(liveMarker, () => {
+              if (mapInstanceRef.current && safeHasLayer(mapInstanceRef.current, liveMarker)) {
+                try {
+                  liveMarker.openPopup();
+                } catch {}
+              }
+            });
+          } catch {}
+        }
+      };
+
+      if (isValidLeafletLayer(marker) && safeHasLayer(map, marker)) {
+        map.flyTo(resolvedLatLng, 18, { animate: true, duration: 0.8 });
+        try {
+          marker.openPopup();
+        } catch {}
+      } else {
+        pendingMoveEndRef.current = handleMoveEndOpenPopup;
+        map.on('moveend', handleMoveEndOpenPopup);
+        map.flyTo(resolvedLatLng, 18, { animate: true, duration: 0.8 });
+      }
+      return true;
+    }
+
+    return false;
+  }, [odp]);
+
   // Fly to ODP dari drawer / list dengan validasi koordinat aman
   const flyToOdp = (point) => {
     if (mapInstanceRef.current && point) {
       const lat = parseFloat(point.latitude);
       const lng = parseFloat(point.longitude);
       if (isValidCoord(lat, lng)) {
-        onSelectOdp(point.id);
+        focusedOdpIdRef.current = null;
+        onSelectOdpRef.current?.(point.id);
         const marker = odpMarkersRef.current[point.id];
-        if (marker && clusterGroupRef.current && typeof clusterGroupRef.current.zoomToShowLayer === 'function') {
-          clusterGroupRef.current.zoomToShowLayer(marker, () => {
-            marker.openPopup();
-          });
-        } else {
-          mapInstanceRef.current.flyTo([lat, lng], 17, {
-            duration: 1.2
-          });
-          if (marker) marker.openPopup();
+        const didFocus = focusOdpMarkerSafely(marker, [lat, lng], point.id);
+        if (didFocus) {
+          focusedOdpIdRef.current = String(point.id);
         }
       } else {
         showToast('Koordinat titik ODP tidak valid!', 'warning');
@@ -833,13 +1013,14 @@ export default function WebGISMap({
     const layerGroup = layerGroupRef.current;
     if (!map || !layerGroup) return;
 
-    layerGroup.clearLayers();
-    odpMarkersRef.current = {};
-    taskMarkersRef.current = {};
     if (clusterGroupRef.current) {
-      clusterGroupRef.current.clearLayers();
+      safeClearLayers(clusterGroupRef.current);
+      safeRemoveLayer(layerGroup, clusterGroupRef.current);
       clusterGroupRef.current = null;
     }
+    safeClearLayers(layerGroup);
+    odpMarkersRef.current = {};
+    taskMarkersRef.current = {};
 
     // 1. PENANDA KANTOR PUSAT STO TELKOM PAYAKUMBUH (Diferensiasi Merah-Putih & Icon Gedung/Tower)
     const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
@@ -894,7 +1075,7 @@ export default function WebGISMap({
           </div>
         </div>
       `);
-    layerGroup.addLayer(stoMarker);
+    safeAddLayer(layerGroup, stoMarker);
 
     // 2. PENANDA TITIK-TITIK ODP (DENGAN DUKUNGAN LEAFLET MARKERCLUSTER)
     if (showOdpPoints && Array.isArray(odp)) {
@@ -922,11 +1103,12 @@ export default function WebGISMap({
           }
         });
         clusterGroupRef.current = clusterGroup;
-        layerGroup.addLayer(clusterGroup);
+        safeAddLayer(layerGroup, clusterGroup);
         odpContainer = clusterGroup;
       }
 
       odp.forEach(point => {
+        if (!point || point.id === undefined || point.id === null) return;
         const lat = parseFloat(point.latitude);
         const lng = parseFloat(point.longitude);
         if (!isValidCoord(lat, lng)) return;
@@ -935,7 +1117,6 @@ export default function WebGISMap({
           return;
         }
 
-        const isSelected = selectedOdpId === point.id;
         const totalPort = Number(point.kapasitas_port) || 8;
         const usedPort = Number(point.port_terpakai) || 0;
         const availablePort = Math.max(0, totalPort - usedPort);
@@ -1050,11 +1231,11 @@ export default function WebGISMap({
           `);
 
         odpMarker.on('click', () => {
-          onSelectOdp(point.id);
+          onSelectOdpRef.current?.(point.id);
         });
 
         odpMarkersRef.current[point.id] = odpMarker;
-        odpContainer.addLayer(odpMarker);
+        safeAddLayer(odpContainer, odpMarker);
       });
     }
 
@@ -1133,23 +1314,18 @@ export default function WebGISMap({
           `);
 
         taskMarker.on('click', () => {
-          onSelectTugas(task.id);
+          onSelectTugasRef.current?.(task.id);
         });
 
         taskMarkersRef.current[task.id] = taskMarker;
-        layerGroup.addLayer(taskMarker);
-
-        if (Number(selectedTugasId) === Number(task.id)) {
-          setTimeout(() => {
-            taskMarker.openPopup();
-          }, 150);
-        }
+        safeAddLayer(layerGroup, taskMarker);
       });
     }
 
     // 4. PENANDA ARMADA TEKNISI LAPANGAN (LIVE GPS REALTIME - CYAN PIN)
     if (showTasks && Array.isArray(fieldTechs)) {
       fieldTechs.forEach(tech => {
+        if (!tech || !isValidCoord(tech.lat, tech.lng)) return;
         const techIcon = L.divIcon({
           className: 'custom-tech-marker',
           html: `
@@ -1201,25 +1377,38 @@ export default function WebGISMap({
             </div>
           `);
 
-        layerGroup.addLayer(techMarker);
+        safeAddLayer(layerGroup, techMarker);
       });
     }
+
+    // Tandai marker & cluster selesai terpasang agar effect fokus pending dapat berjalan aman
+    setMarkersReadyVersion(v => v + 1);
 
     // Cleanup layer group saat effect me-render ulang atau unmount
     return () => {
       if (clusterGroupRef.current) {
-        clusterGroupRef.current.clearLayers();
+        safeClearLayers(clusterGroupRef.current);
+        safeRemoveLayer(layerGroupRef.current, clusterGroupRef.current);
         clusterGroupRef.current = null;
       }
       if (layerGroupRef.current) {
-        layerGroupRef.current.clearLayers();
+        safeClearLayers(layerGroupRef.current);
       }
       odpMarkersRef.current = {};
       taskMarkersRef.current = {};
     };
-  }, [odp, tugas, STO_COORDINATES, odpStatusFilter, showOdpPoints, showTasks, isPimpinan, onSelectOdp, onSelectTugas, currentZoom, isClusterMode, fieldTechs, users, selectedTugasId]);
+  }, [odp, tugas, STO_COORDINATES, odpStatusFilter, showOdpPoints, showTasks, isPimpinan, isClusterMode, fieldTechs, users]);
 
-  // Efek Seleksi ODP Ringan: Cukup buka popup & panTo tanpa re-render layer (Mendongkrak FPS)
+  // Reset tracker bila selectedOdpId berubah atau dihapus
+  useEffect(() => {
+    if (selectedOdpId == null) {
+      focusedOdpIdRef.current = null;
+    } else if (focusedOdpIdRef.current !== String(selectedOdpId)) {
+      focusedOdpIdRef.current = null;
+    }
+  }, [selectedOdpId]);
+
+  // Efek Seleksi ODP Ringan: Tunggu map + marker siap (markersReadyVersion > 0) lalu fokus & buka popup
   useEffect(() => {
     if (!selectedOdpId) {
       document.querySelectorAll('.odp-selected-node').forEach(el => {
@@ -1228,8 +1417,10 @@ export default function WebGISMap({
       return;
     }
 
+    if (markersReadyVersion === 0 || !mapInstanceRef.current) return;
+
     const markers = odpMarkersRef.current;
-    const targetMarker = markers[selectedOdpId];
+    const targetMarker = markers[selectedOdpId] || markers[Number(selectedOdpId)] || markers[String(selectedOdpId)];
 
     document.querySelectorAll('.odp-selected-node').forEach(el => {
       el.classList.remove('odp-selected-node', 'scale-125', 'z-50');
@@ -1240,20 +1431,16 @@ export default function WebGISMap({
       activeNode.classList.add('odp-selected-node', 'scale-125', 'z-50');
     }
 
-    if (targetMarker && mapInstanceRef.current) {
-      if (clusterGroupRef.current && typeof clusterGroupRef.current.zoomToShowLayer === 'function') {
-        clusterGroupRef.current.zoomToShowLayer(targetMarker, () => {
-          targetMarker.openPopup();
-        });
-      } else {
-        targetMarker.openPopup();
-        const latlng = targetMarker.getLatLng();
-        if (latlng) {
-          mapInstanceRef.current.panTo(latlng, { animate: true, duration: 0.5 });
-        }
-      }
+    // Cegah re-focus berulang akibat background polling bila ODP yang sama sudah difokuskan
+    if (focusedOdpIdRef.current === String(selectedOdpId) && isValidLeafletLayer(targetMarker)) {
+      return;
     }
-  }, [selectedOdpId]);
+
+    const didFocus = focusOdpMarkerSafely(targetMarker, null, selectedOdpId);
+    if (didFocus && (isValidLeafletLayer(targetMarker) || (odp || []).some(o => String(o.id) === String(selectedOdpId)))) {
+      focusedOdpIdRef.current = String(selectedOdpId);
+    }
+  }, [selectedOdpId, markersReadyVersion, odp, focusOdpMarkerSafely]);
 
   // Efek Seleksi & Navigasi Tiket di Peta (Reaktivitas Lacak Tiket Pimpinan)
   useEffect(() => {
@@ -1267,6 +1454,8 @@ export default function WebGISMap({
     // Pastikan layer tugas aktif agar penanda tiket terlihat di peta
     setShowTasks(true);
 
+    if (markersReadyVersion === 0 || !mapInstanceRef.current) return;
+
     document.querySelectorAll('.task-selected-node').forEach(el => {
       el.classList.remove('task-selected-node', 'scale-125', 'z-50');
     });
@@ -1276,25 +1465,40 @@ export default function WebGISMap({
       activeNode.classList.add('task-selected-node', 'scale-125', 'z-50');
     }
 
-    const marker = taskMarkersRef.current[selectedTugasId];
-    if (marker && mapInstanceRef.current) {
-      const latlng = marker.getLatLng();
+    const marker = taskMarkersRef.current[selectedTugasId] || taskMarkersRef.current[Number(selectedTugasId)];
+    const map = mapInstanceRef.current;
+    if (isValidLeafletLayer(marker) && map && safeHasLayer(map, marker)) {
+      const latlng = typeof marker.getLatLng === 'function' ? marker.getLatLng() : null;
       if (latlng) {
-        mapInstanceRef.current.flyTo(latlng, 17, { animate: true, duration: 1.0 });
-        marker.openPopup();
+        map.flyTo(latlng, 17, { animate: true, duration: 1.0 });
+        try {
+          marker.openPopup();
+        } catch {}
       }
     } else {
       // Fallback: Cari langsung di daftar tugas jika marker belum termount
       const targetTask = tugas.find(t => Number(t.id) === Number(selectedTugasId));
-      if (targetTask && mapInstanceRef.current) {
+      if (targetTask && map) {
         const tLat = parseFloat(targetTask.target_lat ?? targetTask.latitude);
         const tLng = parseFloat(targetTask.target_lng ?? targetTask.longitude);
         if (isValidCoord(tLat, tLng)) {
-          mapInstanceRef.current.flyTo([tLat, tLng], 17, { animate: true, duration: 1.0 });
+          const openTaskAfterMove = () => {
+            const activeMap = mapInstanceRef.current;
+            if (!activeMap) return;
+            activeMap.off('moveend', openTaskAfterMove);
+            const liveTaskMarker = taskMarkersRef.current[selectedTugasId] || taskMarkersRef.current[Number(selectedTugasId)];
+            if (isValidLeafletLayer(liveTaskMarker) && safeHasLayer(activeMap, liveTaskMarker)) {
+              try {
+                liveTaskMarker.openPopup();
+              } catch {}
+            }
+          };
+          map.on('moveend', openTaskAfterMove);
+          map.flyTo([tLat, tLng], 17, { animate: true, duration: 1.0 });
         }
       }
     }
-  }, [selectedTugasId, tugas]);
+  }, [selectedTugasId, markersReadyVersion, tugas]);
 
   // Render Toolbar Kontrol Peta (Dapat digunakan di dalam map untuk desktop & di luar map untuk mobile)
   // Render Toolbar Kontrol Peta (Dikelompokkan rapi, elegan, adaptif Light/Dark Mode)
@@ -1373,7 +1577,7 @@ export default function WebGISMap({
                 showToast('🎯 Mode Pinpoint: Klik lokasi di peta untuk meletakkan titik ODP', 'info');
               } else {
                 if (tempMarkerRef.current && mapInstanceRef.current) {
-                  mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+                  safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
                   tempMarkerRef.current = null;
                 }
                 showToast('Mode Pinpoint dibatalkan', 'info');
@@ -1439,7 +1643,7 @@ export default function WebGISMap({
               onClick={() => {
                 setIsPinpointMode(false);
                 if (tempMarkerRef.current && mapInstanceRef.current) {
-                  mapInstanceRef.current.removeLayer(tempMarkerRef.current);
+                  safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
                   tempMarkerRef.current = null;
                 }
               }}

@@ -2,6 +2,7 @@ const supabase = require('../config/supabaseClient');
 const { successResponse, errorResponse } = require('../utils/responseHelper');
 const telegramService = require('../services/telegramService');
 const odpController = require('./odpController');
+const { uploadBase64ToStorage } = require('../utils/storageHelper');
 
 // 1. Ambil semua tugas (dukung filter status)
 exports.getAllTugas = async (req, res) => {
@@ -55,7 +56,39 @@ exports.createTugas = async (req, res) => {
   }
 
   const parsedPimpinanId = parseInt(pimpinan_id, 10);
-  const parsedTeknisiId = teknisi_id ? parseInt(teknisi_id, 10) : null;
+  const rawTeknisiStr = String(teknisi_id ?? '').toLowerCase().trim();
+  const parsedRawTeknisiId = parseInt(teknisi_id, 10);
+  const isOpenPoolInput =
+    teknisi_id === undefined ||
+    teknisi_id === null ||
+    rawTeknisiStr === '' ||
+    rawTeknisiStr === 'null' ||
+    rawTeknisiStr.includes('siaga pool') ||
+    Number.isNaN(parsedRawTeknisiId) ||
+    parsedRawTeknisiId === 0 ||
+    parsedRawTeknisiId === 99;
+
+  let resolvedTeknisiId = isOpenPoolInput ? null : parsedRawTeknisiId;
+  let resolvedTechName = null;
+
+  if (resolvedTeknisiId) {
+    try {
+      const { data: techUser } = await supabase
+        .from('users')
+        .select('id, nama_lengkap')
+        .eq('id', resolvedTeknisiId)
+        .single();
+      if (techUser) {
+        if (String(techUser.nama_lengkap || '').toLowerCase().includes('siaga pool')) {
+          resolvedTeknisiId = null;
+        } else {
+          resolvedTechName = techUser.nama_lengkap;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const parsedTeknisiId = resolvedTeknisiId;
   const parsedOdpId = odp_id ? parseInt(odp_id, 10) : null;
 
   // Format informasi tambahan pelanggan & catatan ke dalam kolom lokasi sesuai skema tabel tugas
@@ -71,7 +104,7 @@ exports.createTugas = async (req, res) => {
 
   const insertPayload = {
     pimpinan_id: parsedPimpinanId,
-    teknisi_id: parsedTeknisiId,
+    teknisi_id: parsedTeknisiId, // null untuk tiket Open Pool
     jenis_kerja,
     lokasi: fullLokasi,
     status: status || 'menunggu',
@@ -88,9 +121,9 @@ exports.createTugas = async (req, res) => {
     .select()
     .single();
 
-  // Fallback jika schema lama memiliki constraint NOT NULL pada teknisi_id
+  // Fallback jika database eksternal lama masih memiliki constraint NOT NULL pada teknisi_id
   if (error && error.message && error.message.toLowerCase().includes('not-null')) {
-    insertPayload.teknisi_id = parsedTeknisiId || 2;
+    insertPayload.teknisi_id = parsedTeknisiId || 99;
     const retry = await supabase.from('tugas').insert([insertPayload]).select().single();
     data = retry.data;
     error = retry.error;
@@ -143,18 +176,9 @@ exports.createTugas = async (req, res) => {
     }
     odp = odp || 'Titik ODP Belum Ditentukan';
 
-    // Ambil nama teknisi jika dipilih langsung oleh pimpinan
-    let techName = null;
-    if (parsedTeknisiId) {
-      try {
-        const { data: techUser } = await supabase
-          .from('users')
-          .select('nama_lengkap')
-          .eq('id', parsedTeknisiId)
-          .single();
-        if (techUser) techName = techUser.nama_lengkap;
-      } catch { /* ignore */ }
-    }
+    const isPoolTask = !parsedTeknisiId || parsedTeknisiId === 0 || parsedTeknisiId === 99;
+    const techName = resolvedTechName;
+    const isDirectAssigned = !isPoolTask && Boolean(techName);
 
     const pesanTiket = telegramService.templateTiketBaru({
       tugas: {
@@ -167,11 +191,11 @@ exports.createTugas = async (req, res) => {
       },
       baseUrl,
       magicUrl,
-      mode: parsedTeknisiId ? 'assigned' : 'open',
-      teknisiNama: techName
+      mode: isDirectAssigned ? 'assigned' : 'open',
+      teknisiNama: isDirectAssigned ? techName : null
     });
 
-    const inlineKeyboard = !parsedTeknisiId
+    const inlineKeyboard = !isDirectAssigned
       ? telegramService.buildInlineKeyboardTiket({ tugas: data, magicUrl })
       : {
           inline_keyboard: [
@@ -314,13 +338,26 @@ exports.claimTugas = async (req, res) => {
   }
 
   const parsedTeknisiId = parseInt(teknisi_id, 10);
-  if (!teknisi_id || isNaN(parsedTeknisiId) || parsedTeknisiId <= 0) {
-    return errorResponse(res, 400, 'Teknisi ID wajib disertakan dan harus berupa angka valid');
+  if (!teknisi_id || isNaN(parsedTeknisiId) || parsedTeknisiId <= 0 || parsedTeknisiId === 99) {
+    return errorResponse(res, 400, 'Teknisi ID wajib disertakan dan harus berupa akun teknisi valid');
   }
+
+  const isOpenPoolValue = (val) => {
+    if (val === null || val === undefined || val === '') return true;
+    const str = String(val).toLowerCase().trim();
+    if (str === '' || str === 'null' || str.includes('siaga pool')) return true;
+    const num = Number(val);
+    return Number.isNaN(num) || num === 0 || num === 99;
+  };
 
   const isDoneStatus = (st) => {
     const s = String(st || '').toLowerCase().trim();
     return s === 'done' || s === 'closed' || s === 'selesai';
+  };
+
+  const isProgressStatus = (st) => {
+    const s = String(st || '').toLowerCase().trim();
+    return s === 'progress' || s === 'in-progress' || s === 'in_progress' || s === 'pengerjaan';
   };
 
   // 1. Ambil data tiket tugas saat ini
@@ -339,31 +376,41 @@ exports.claimTugas = async (req, res) => {
     return errorResponse(res, 400, 'Tugas sudah selesai dikerjakan (Done) dan tidak dapat diklaim kembali');
   }
 
-  // Idempotency: Jika teknisi yang sama mengirim request klaim ulang untuk tiketnya sendiri
-  if (existingTugas.teknisi_id && Number(existingTugas.teknisi_id) === parsedTeknisiId) {
+  // Idempotency: Jika teknisi asli yang sama mengirim request klaim ulang untuk tiketnya sendiri
+  if (!isOpenPoolValue(existingTugas.teknisi_id) && Number(existingTugas.teknisi_id) === parsedTeknisiId) {
     return successResponse(res, 200, 'Tiket sudah Anda klaim sebelumnya', existingTugas, { tugas: existingTugas });
   }
 
-  // Validasi 2: Pastikan tiket berstatus 'menunggu' / 'open' dan belum ada teknisi yang mengambil
+  // Validasi 2: Tiket masih tersedia di Open Pool jika teknisi_id adalah null/0/99 dan status belum Progress/Done/Selesai
   const rawStatus = String(existingTugas.status || '').toLowerCase().trim();
-  const isAvailableStatus = rawStatus === 'menunggu' || rawStatus === 'open';
+  const isAvailableStatus = rawStatus === '' || rawStatus === 'menunggu' || rawStatus === 'open' || rawStatus === 'open pool' || rawStatus === 'pending';
+  const hasRealTechnician = !isOpenPoolValue(existingTugas.teknisi_id);
 
-  if (existingTugas.teknisi_id || !isAvailableStatus) {
+  if (hasRealTechnician || isProgressStatus(existingTugas.status) || !isAvailableStatus) {
     return errorResponse(res, 409, 'Tiket ini sudah diklaim oleh teknisi lain atau sedang dalam proses pengerjaan');
   }
 
-  // 2. Cegah Race Condition via Atomic Condition:
-  // Update HANYA jika teknisi_id IS NULL pada database
-  const { data, error } = await supabase
+  // 2. Cegah Race Condition via Atomic Compare-And-Swap (CAS):
+  // Update HANYA jika teknisi_id & status masih sama dengan state Open Pool yang dibaca (null, 0, atau 99)
+  let claimQuery = supabase
     .from('tugas')
     .update({
       teknisi_id: parsedTeknisiId,
       status: 'Progress',
     })
-    .eq('id', parsedId)
-    .is('teknisi_id', null)
-    .select()
-    .single();
+    .eq('id', parsedId);
+
+  if (existingTugas.teknisi_id === null || existingTugas.teknisi_id === undefined) {
+    claimQuery = claimQuery.is('teknisi_id', null);
+  } else {
+    claimQuery = claimQuery.eq('teknisi_id', existingTugas.teknisi_id);
+  }
+
+  if (existingTugas.status !== null && existingTugas.status !== undefined) {
+    claimQuery = claimQuery.eq('status', existingTugas.status);
+  }
+
+  const { data, error } = await claimQuery.select().single();
 
   if (error || !data) {
     return errorResponse(res, 409, 'Tiket gagal diklaim karena baru saja diambil oleh teknisi lain (Race condition dicegah)');
@@ -599,11 +646,20 @@ exports.closeTugas = async (req, res) => {
   const {
     redaman_dbm,
     foto_ont,
+    foto_bukti,
+    foto_sn,
+    foto_opm,
+    foto_rumah,
+    foto_sisa,
     tanda_tangan_pelanggan,
     sn_ont,
+    port_odp,
     odp_id,
     odp_kode,
-    pelanggan_nama
+    pelanggan_nama,
+    catatan_selesai,
+    catatan_teknisi,
+    catatan
   } = req.body;
 
   const parsedId = parseInt(id, 10);
@@ -616,8 +672,13 @@ exports.closeTugas = async (req, res) => {
     redaman_dbm !== null &&
     redaman_dbm !== '' &&
     !Number.isNaN(parseFloat(redaman_dbm));
-  const redaman = hasValidRedaman ? parseFloat(redaman_dbm) : null;
+  const redaman = hasValidRedaman ? Math.round(parseFloat(redaman_dbm) * 100) / 100 : null;
   const sn = (sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim() : '-';
+  const cleanPort = (port_odp !== undefined && port_odp !== null && String(port_odp).trim())
+    ? String(port_odp).trim()
+    : null;
+  const rawCatatan = catatan_selesai ?? catatan_teknisi ?? catatan ?? null;
+  const cleanCatatan = (rawCatatan !== null && String(rawCatatan).trim()) ? String(rawCatatan).trim() : null;
   const bastpNo = `BASTP/TA-PYK/2026/${String(parsedId).padStart(4, '0')}`;
 
   // Ambil metadata asli tugas dari Supabase
@@ -627,14 +688,53 @@ exports.closeTugas = async (req, res) => {
     if (tData) existingTugas = tData;
   } catch { /* ignore */ }
 
-  // 1. Ubah status tugas menjadi Closed
+  // Upload masing-masing foto Base64 ke Supabase Storage bucket 'bukti-foto' secara paralel
+  const ts = Date.now();
+  const fallbackOntInput = (!foto_rumah && (foto_ont || foto_bukti)) ? (foto_ont || foto_bukti) : null;
+
+  const [urlSn, urlOpm, urlRumah, urlSisa, urlOntFallback] = await Promise.all([
+    foto_sn ? uploadBase64ToStorage(foto_sn, `closing/tugas-${parsedId}-sn-${ts}.jpg`) : Promise.resolve(null),
+    foto_opm ? uploadBase64ToStorage(foto_opm, `closing/tugas-${parsedId}-opm-${ts}.jpg`) : Promise.resolve(null),
+    foto_rumah ? uploadBase64ToStorage(foto_rumah, `closing/tugas-${parsedId}-rumah-${ts}.jpg`) : Promise.resolve(null),
+    foto_sisa ? uploadBase64ToStorage(foto_sisa, `closing/tugas-${parsedId}-sisa-${ts}.jpg`) : Promise.resolve(null),
+    fallbackOntInput ? uploadBase64ToStorage(fallbackOntInput, `closing/tugas-${parsedId}-bukti-${ts}.jpg`) : Promise.resolve(null),
+  ]);
+
+  const fotoBuktiFinal = urlRumah || urlSn || urlOpm || urlOntFallback || existingTugas?.foto_bukti || null;
+  const waktuSelesaiIso = new Date().toISOString();
+
+  const updatePayload = {
+    status: 'Done',
+    foto_bukti: fotoBuktiFinal,
+    foto_sn: urlSn || existingTugas?.foto_sn || null,
+    foto_opm: urlOpm || existingTugas?.foto_opm || null,
+    foto_rumah: urlRumah || existingTugas?.foto_rumah || null,
+    foto_sisa: foto_sisa === null ? null : (urlSisa || existingTugas?.foto_sisa || null),
+    sn_ont: sn !== '-' ? sn : (existingTugas?.sn_ont || null),
+    redaman_dbm: redaman !== null ? redaman : (existingTugas?.redaman_dbm ?? null),
+    port_odp: cleanPort || existingTugas?.port_odp || null,
+    catatan_selesai: cleanCatatan || existingTugas?.catatan_selesai || null,
+    waktu_selesai: waktuSelesaiIso,
+  };
+
+  // 1. Perbarui status tugas menjadi 'Done' beserta seluruh kolom dokumentasi & metadata BASTP
+  let updatedTugas = null;
   try {
-    await supabase.from('tugas').update({
-      status: 'Closed',
-      foto_bukti: foto_ont || null
-    }).eq('id', parsedId);
+    const { data: updData, error: updErr } = await supabase
+      .from('tugas')
+      .update(updatePayload)
+      .eq('id', parsedId)
+      .select()
+      .single();
+
+    if (updErr) {
+      console.warn('[closeTugas] Supabase update error:', updErr.message);
+      return errorResponse(res, 500, 'Gagal menyimpan dokumentasi closing BASTP ke Supabase', updErr.message);
+    }
+    updatedTugas = updData;
   } catch (err) {
     console.warn('[closeTugas] Supabase update status notice:', err.message);
+    return errorResponse(res, 500, 'Gagal memperbarui data tugas di Supabase', err.message);
   }
 
   // 2. Eksekusi Pembaruan ODP WebGIS jika target ODP tersedia
@@ -649,6 +749,7 @@ exports.closeTugas = async (req, res) => {
     const tgMsg = telegramService.templateClosingBastp({
       tugas: {
         ...(existingTugas || {}),
+        ...(updatedTugas || {}),
         id: parsedId,
         pelanggan_nama: pelanggan_nama || existingTugas?.pelanggan_nama || null,
         odp_kode: updatedOdp?.kode_odp || odp_kode || 'Titik ODP Belum Ditentukan'
@@ -673,13 +774,22 @@ exports.closeTugas = async (req, res) => {
 
   return successResponse(res, 200, 'Tiket berhasil di-close, status ONT Active, dan WebGIS ODP ter-update otomatis!', {
     tugas_id: parsedId,
-    status: 'Closed',
+    status: 'Done',
     sn_ont: sn,
     sn_status: sn !== '-' ? 'Active' : null,
     redaman_dbm: redaman,
+    port_odp: updatePayload.port_odp,
+    catatan_selesai: updatePayload.catatan_selesai,
+    waktu_selesai: updatePayload.waktu_selesai,
+    foto_bukti: updatePayload.foto_bukti,
+    foto_sn: updatePayload.foto_sn,
+    foto_opm: updatePayload.foto_opm,
+    foto_rumah: updatePayload.foto_rumah,
+    foto_sisa: updatePayload.foto_sisa,
     tanda_tangan_pelanggan: Boolean(tanda_tangan_pelanggan),
     bastp_no: bastpNo,
     odp_updated: updatedOdp,
+    tugas: updatedTugas,
     telegram: tgResult
   });
 };

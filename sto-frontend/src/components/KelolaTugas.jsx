@@ -106,22 +106,29 @@ export default function KelolaTugas({ onOpenCreateModal, onOpenBastp, hideHeader
     e.preventDefault();
     if (!editingTask) return;
 
-    await updateTugas(editingTask.id, {
-      jenis_kerja: editForm.jenis_kerja,
-      pelanggan_nama: editForm.pelanggan_nama,
-      pelanggan_telp: editForm.pelanggan_telp,
-      lokasi: editForm.lokasi,
-      teknisi_id: editForm.teknisi_id ? parseInt(editForm.teknisi_id, 10) : null,
-      status: editForm.status,
-      keterangan: editForm.keterangan
-    });
-
-    setEditingTask(null);
+    try {
+      await updateTugas(editingTask.id, {
+        jenis_kerja: editForm.jenis_kerja,
+        pelanggan_nama: editForm.pelanggan_nama,
+        pelanggan_telp: editForm.pelanggan_telp,
+        lokasi: editForm.lokasi,
+        teknisi_id: editForm.teknisi_id ? parseInt(editForm.teknisi_id, 10) : null,
+        status: editForm.status,
+        keterangan: editForm.keterangan
+      });
+      setEditingTask(null);
+    } catch {
+      // Toast error dari server sudah ditampilkan di AppContext
+    }
   };
 
   const handleDelete = async (id) => {
     if (window.confirm(`Yakin ingin membatalkan & menghapus tiket #${id}?`)) {
-      await deleteTugas(id);
+      try {
+        await deleteTugas(id);
+      } catch {
+        // Toast error dari server sudah ditampilkan di AppContext
+      }
     }
   };
 

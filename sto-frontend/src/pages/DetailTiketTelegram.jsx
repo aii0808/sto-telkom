@@ -165,8 +165,12 @@ export default function DetailTiketTelegram() {
   };
 
   // Handler Fase 2: Ambil Tiket
-  const handleClaim = () => {
-    claimTugas(task.id);
+  const handleClaim = async () => {
+    try {
+      await claimTugas(task.id);
+    } catch {
+      // Toast error HTTP sudah ditangani & ditampilkan di AppContext
+    }
   };
 
   // Handler Fase 2: Kirim Permohonan Material
@@ -176,14 +180,19 @@ export default function DetailTiketTelegram() {
       jumlah_minta: m.jumlah_minta
     }));
 
-    await requestMaterial({
-      tugas_id: task.id,
-      items,
-      catatan: 'Material Pasang Baru IndiHome ODP Payakumbuh'
-    });
+    try {
+      const created = await requestMaterial({
+        tugas_id: task.id,
+        items,
+        catatan: 'Material Pasang Baru IndiHome ODP Payakumbuh'
+      });
+      if (!created) return;
 
-    setRequestSent(true);
-    showToast('Permohonan material terkirim & bot Telegram telah mengabari Grup Gudang!', 'success');
+      setRequestSent(true);
+      showToast('Permohonan material terkirim & bot Telegram telah mengabari Grup Gudang!', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Gagal mengirim permohonan material.', 'error');
+    }
   };
 
   // Handler Fase 4: Check-In Lokasi GPS (Single capture)

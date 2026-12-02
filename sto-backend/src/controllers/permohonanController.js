@@ -32,9 +32,9 @@ exports.getAllPermohonan = async (req, res) => {
   return successResponse(res, 200, 'Data permohonan material berhasil diambil', data, { permohonan: data });
 };
 
-// 2. Teknisi ajukan permohonan barang (mendukung batch multi-tiket & single ticket)
+// 2. Teknisi ajukan permohonan barang (TRUE BATCH: 1 baris permohonan untuk 1 atau banyak tiket)
 exports.createPermohonan = async (req, res) => {
-  const { tugas_id, tugas_ids, barang } = req.body;
+  const { tugas_id, tugas_ids, barang, catatan, catatan_teknisi } = req.body;
 
   // Kumpulkan seluruh target tugas ID dari payload (baik single tugas_id maupun array tugas_ids)
   const rawIds = Array.isArray(tugas_ids) && tugas_ids.length > 0 ? tugas_ids : (tugas_id ? [tugas_id] : []);
@@ -44,50 +44,68 @@ exports.createPermohonan = async (req, res) => {
     return errorResponse(res, 400, 'tugas_id / tugas_ids dan barang wajib diisi');
   }
 
+  const normalizedItems = [];
+  for (const item of barang) {
+    const barangId = parseInt(item.barang_id, 10);
+    const jumlahMinta = parseInt(item.jumlah_minta, 10);
+    if (isNaN(barangId) || barangId <= 0 || isNaN(jumlahMinta) || jumlahMinta <= 0) {
+      return errorResponse(res, 400, 'Setiap item material wajib memiliki barang_id dan jumlah_minta > 0');
+    }
+    normalizedItems.push({ barang_id: barangId, jumlah_minta: jumlahMinta });
+  }
+
   // Status Guard: Periksa apakah ada targetTugasIds yang sudah memiliki permohonan aktif ('Pending' atau 'Approved')
   const { data: activeExisting, error: errCheckActive } = await supabase
     .from('permohonan')
-    .select('id, tugas_id, status')
-    .in('tugas_id', targetTugasIds)
+    .select('id, tugas_id, tugas_ids, status')
     .in('status', ['Pending', 'Approved']);
 
   if (errCheckActive) {
     return errorResponse(res, 500, 'Gagal memeriksa status permohonan aktif', errCheckActive.message);
   }
 
-  if (activeExisting && activeExisting.length > 0) {
-    const blockedIds = Array.from(new Set(activeExisting.map(p => p.tugas_id))).join(', #');
+  const blockedTaskIds = new Set();
+  (activeExisting || []).forEach((p) => {
+    const existingIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
+      ? p.tugas_ids.map(Number)
+      : (p.tugas_id ? [Number(p.tugas_id)] : []);
+    existingIds.forEach((tid) => {
+      if (targetTugasIds.includes(tid)) blockedTaskIds.add(tid);
+    });
+  });
+
+  if (blockedTaskIds.size > 0) {
+    const blockedIds = Array.from(blockedTaskIds).join(', #');
     return errorResponse(res, 400, `Tiket #${blockedIds} sudah memiliki permohonan material yang sedang diproses`);
   }
 
+  const rawCatatan = catatan ?? catatan_teknisi ?? null;
+  const cleanCatatan = rawCatatan !== null && String(rawCatatan).trim() ? String(rawCatatan).trim() : null;
   const now = new Date().toISOString();
-  const permohonanRows = targetTugasIds.map((tid) => ({
-    tugas_id: tid,
-    status: 'Pending',
-    waktu_request: now,
-  }));
 
-  // Batch insert ke tabel permohonan untuk semua tiket yang dipilih
-  const { data: createdPermohonans, error: errPermohonan } = await supabase
+  // TRUE BATCH: Buat TEPAT 1 baris permohonan tunggal (tugas_id utama + array tugas_ids)
+  const { data: createdPermohonan, error: errPermohonan } = await supabase
     .from('permohonan')
-    .insert(permohonanRows)
-    .select();
+    .insert([{
+      tugas_id: targetTugasIds[0],
+      tugas_ids: targetTugasIds,
+      catatan_teknisi: cleanCatatan,
+      status: 'Pending',
+      waktu_request: now,
+    }])
+    .select()
+    .single();
 
-  if (errPermohonan || !createdPermohonans || createdPermohonans.length === 0) {
+  if (errPermohonan || !createdPermohonan) {
     return errorResponse(res, 500, 'Gagal membuat permohonan material', errPermohonan?.message);
   }
 
-  // Insert detail barang untuk setiap permohonan tiket yang dibuat
-  const detailRows = [];
-  createdPermohonans.forEach((p) => {
-    barang.forEach((item) => {
-      detailRows.push({
-        permohonan_id: p.id,
-        barang_id: parseInt(item.barang_id, 10),
-        jumlah_minta: parseInt(item.jumlah_minta, 10),
-      });
-    });
-  });
+  // Insert seluruh item barang ke detail_permohonan SATU KALI SAJA untuk permohonan_id tunggal tersebut
+  const detailRows = normalizedItems.map((item) => ({
+    permohonan_id: createdPermohonan.id,
+    barang_id: item.barang_id,
+    jumlah_minta: item.jumlah_minta,
+  }));
 
   const { data: detail, error: errDetail } = await supabase
     .from('detail_permohonan')
@@ -95,6 +113,8 @@ exports.createPermohonan = async (req, res) => {
     .select();
 
   if (errDetail) {
+    // Bersihkan header permohonan agar tidak meninggalkan data yatim
+    await supabase.from('permohonan').delete().eq('id', createdPermohonan.id);
     return errorResponse(res, 500, 'Gagal menyimpan detail barang', errDetail.message);
   }
 
@@ -115,7 +135,7 @@ exports.createPermohonan = async (req, res) => {
   try {
     let bItems = [];
     try {
-      const barangIds = barang.map(b => parseInt(b.barang_id, 10)).filter(n => !isNaN(n));
+      const barangIds = normalizedItems.map(b => b.barang_id);
       if (barangIds.length > 0) {
         const { data: fetchedItems } = await supabase.from('barang').select('id, nama_barang, satuan').in('id', barangIds);
         if (Array.isArray(fetchedItems)) bItems = fetchedItems;
@@ -123,30 +143,41 @@ exports.createPermohonan = async (req, res) => {
     } catch { /* gunakan fallback ID item jika query barang gagal */ }
 
     const enrichedItems = barang.map(b => {
-      const match = bItems.find(x => x.id === parseInt(b.barang_id, 10));
+      const parsedBId = parseInt(b.barang_id, 10);
+      const match = bItems.find(x => x.id === parsedBId);
       return {
-        barang_id: b.barang_id,
+        barang_id: parsedBId,
         nama_barang: match ? match.nama_barang : (b.nama_barang || `Barang #${b.barang_id}`),
         jumlah_minta: b.jumlah_minta,
         satuan: match ? match.satuan : (b.satuan || 'pcs')
       };
     });
 
+    let tugasList = [];
     let tugasData = { id: targetTugasIds[0] };
     try {
-      const { data: tRow } = await supabase.from('tugas').select('id, jenis_kerja, lokasi').eq('id', targetTugasIds[0]).single();
-      if (tRow) tugasData = tRow;
+      const { data: tRows } = await supabase
+        .from('tugas')
+        .select('id, jenis_kerja, lokasi')
+        .in('id', targetTugasIds);
+      if (Array.isArray(tRows) && tRows.length > 0) {
+        tugasList = targetTugasIds
+          .map(tid => tRows.find(r => Number(r.id) === tid))
+          .filter(Boolean);
+        if (tugasList[0]) tugasData = tugasList[0];
+      }
     } catch { /* gunakan ID tugas minimal */ }
 
     const pemohonNama = req.body.teknisi_nama || req.body.nama || 'Teknisi Lapangan';
     const tgMsg = telegramService.templatePermohonanMaterial({
       tugas: tugasData,
-      permohonan: createdPermohonans[0],
-      permohonanIds: createdPermohonans.map(p => p.id),
+      tugasList,
+      permohonan: createdPermohonan,
+      permohonanIds: [createdPermohonan.id],
       tugasIds: targetTugasIds,
       items: enrichedItems,
       teknisiNama: pemohonNama,
-      catatan: req.body.catatan || ''
+      catatan: cleanCatatan || ''
     });
 
     const tgResult = await telegramService.kirimKeGrup(tgMsg);
@@ -158,8 +189,8 @@ exports.createPermohonan = async (req, res) => {
   }
 
   return successResponse(res, 201, `Permohonan untuk ${targetTugasIds.length} tiket berhasil diajukan`, {
-    permohonan: createdPermohonans[0],
-    permohonanList: createdPermohonans,
+    permohonan: createdPermohonan,
+    permohonanList: [createdPermohonan],
     detail,
   });
 };
@@ -197,6 +228,8 @@ exports.getPermohonanPending = async (req, res) => {
 // 4. Pimpinan approve permohonan material
 exports.approvePermohonan = async (req, res) => {
   const { id } = req.params;
+  const rawCatatan = req.body?.catatan ?? req.body?.catatan_pimpinan ?? null;
+  const cleanCatatan = rawCatatan !== null && String(rawCatatan).trim() ? String(rawCatatan).trim() : null;
 
   const parsedId = parseInt(id, 10);
   if (!id || isNaN(parsedId)) {
@@ -218,9 +251,12 @@ exports.approvePermohonan = async (req, res) => {
     return errorResponse(res, 400, 'Permohonan sudah disetujui / diproses sebelumnya');
   }
 
+  const updateFields = { status: 'Approved' };
+  if (cleanCatatan) updateFields.catatan_pimpinan = cleanCatatan;
+
   const { data: permohonanUpdated, error: errUpdatePermohonan } = await supabase
     .from('permohonan')
-    .update({ status: 'Approved' })
+    .update(updateFields)
     .eq('id', parsedId)
     .select()
     .single();
@@ -237,16 +273,39 @@ exports.approvePermohonan = async (req, res) => {
 // 5. Pimpinan tolak permohonan material
 exports.rejectPermohonan = async (req, res) => {
   const { id } = req.params;
-  const { catatan } = req.body;
+  const rawCatatan = req.body?.catatan ?? req.body?.catatan_pimpinan ?? null;
+  const cleanCatatan = rawCatatan !== null && String(rawCatatan).trim() ? String(rawCatatan).trim() : null;
 
   const parsedId = parseInt(id, 10);
   if (!id || isNaN(parsedId)) {
     return errorResponse(res, 400, 'ID permohonan tidak valid');
   }
 
+  // Status Guard: Pastikan permohonan ada dan belum berstatus Released / Rejected
+  const { data: existingPermohonan, error: errFindPerm } = await supabase
+    .from('permohonan')
+    .select('id, status')
+    .eq('id', parsedId)
+    .single();
+
+  if (errFindPerm || !existingPermohonan) {
+    return errorResponse(res, 404, 'Permohonan tidak ditemukan');
+  }
+
+  if (existingPermohonan.status === 'Released') {
+    return errorResponse(res, 400, 'Permohonan yang barangnya sudah dirilis tidak dapat ditolak');
+  }
+
+  if (existingPermohonan.status === 'Rejected') {
+    return errorResponse(res, 400, 'Permohonan ini sudah ditolak sebelumnya');
+  }
+
+  const updateFields = { status: 'Rejected' };
+  if (cleanCatatan) updateFields.catatan_pimpinan = cleanCatatan;
+
   const { data: permohonanUpdated, error: errUpdatePermohonan } = await supabase
     .from('permohonan')
-    .update({ status: 'Rejected' })
+    .update(updateFields)
     .eq('id', parsedId)
     .select()
     .single();
@@ -255,10 +314,10 @@ exports.rejectPermohonan = async (req, res) => {
     return errorResponse(res, 500, 'Gagal menolak permohonan', errUpdatePermohonan.message);
   }
 
-  const message = catatan ? `Permohonan material ditolak: ${catatan}` : 'Permohonan material ditolak';
+  const message = cleanCatatan ? `Permohonan material ditolak: ${cleanCatatan}` : 'Permohonan material ditolak';
   return successResponse(res, 200, message, permohonanUpdated, {
     permohonan: permohonanUpdated,
-    catatan: catatan || null
+    catatan: cleanCatatan
   });
 };
 
@@ -274,7 +333,7 @@ exports.releasePermohonan = async (req, res) => {
   // 1. Validasi status permohonan terlebih dahulu (Idempotency check: cegah double stock deduction)
   const { data: existingPermohonan, error: errFindPerm } = await supabase
     .from('permohonan')
-    .select('id, status, tugas_id')
+    .select('id, status, tugas_id, tugas_ids')
     .eq('id', parsedId)
     .single();
 

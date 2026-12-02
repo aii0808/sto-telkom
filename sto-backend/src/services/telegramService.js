@@ -15,8 +15,17 @@
 const crypto = require('crypto');
 const supabase = require('../config/supabaseClient');
 
-const BOT_TOKEN = process.env.TELEGRAM_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '8893464249:AAFhp-jmadAfKHrYfM56EzWyLN2d9_iaMm4';
-const TELEGRAM_API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
+const getBotToken = () =>
+  String(process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_TOKEN || '').trim();
+
+const getTelegramApiBase = () => {
+  const token = getBotToken();
+  return token ? `https://api.telegram.org/bot${token}` : '';
+};
+
+const getDefaultGroupId = () =>
+  String(process.env.TELEGRAM_GROUP_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
+
 const TELEGRAM_SEPARATOR = '━━━━━━━━━━━━━━━━━━━━';
 const TELEGRAM_MAX_LENGTH = 4000;
 
@@ -176,8 +185,13 @@ async function kirimKeGrup(teks, options = {}) {
     return { ok: true, disabled: true, message: 'Broadcast Telegram dinonaktifkan sementara.' };
   }
 
-  const token = process.env.TELEGRAM_TOKEN || process.env.TELEGRAM_BOT_TOKEN || BOT_TOKEN;
-  const groupId = process.env.TELEGRAM_GROUP_ID || process.env.TELEGRAM_CHAT_ID || '-1003981401195';
+  const token = getBotToken();
+  const groupId = getDefaultGroupId();
+  if (!token || !groupId) {
+    console.warn('[Telegram Service] TELEGRAM_BOT_TOKEN atau TELEGRAM_GROUP_ID/TELEGRAM_CHAT_ID belum dikonfigurasi. Pengiriman grup dilewati.');
+    return { ok: false, skipped: true, disabled: true, error: 'Konfigurasi Telegram belum lengkap di environment.' };
+  }
+
   const safeText = truncateTelegramMessage(teks);
 
   try {
@@ -206,9 +220,8 @@ async function kirimKeGrup(teks, options = {}) {
   }
 }
 
-// Registry Chat ID Penerima Aktif (Default terisi Group ID utama)
-const defaultGroupId = process.env.TELEGRAM_GROUP_ID || '-1003981401195';
-const registeredChatIds = new Set([defaultGroupId]);
+// Registry Chat ID Penerima Aktif (diisi dari environment variables)
+const registeredChatIds = new Set();
 
 // Inisialisasi dari environment variables jika ada
 if (process.env.TELEGRAM_CHAT_ID) {
@@ -218,7 +231,8 @@ if (process.env.TELEGRAM_CHAT_ID) {
   });
 }
 if (process.env.TELEGRAM_GROUP_ID) {
-  registeredChatIds.add(process.env.TELEGRAM_GROUP_ID.trim());
+  const cleanGroup = process.env.TELEGRAM_GROUP_ID.trim();
+  if (cleanGroup) registeredChatIds.add(cleanGroup);
 }
 
 let lastUpdateId = 0;
@@ -228,8 +242,14 @@ let isPollingActive = false;
  * Mengambil updates dari Telegram untuk mendeteksi chat_id & group_id pengirim
  */
 async function getRecentUpdates() {
+  const apiBase = getTelegramApiBase();
+  if (!apiBase) {
+    console.warn('[Telegram Service] TELEGRAM_BOT_TOKEN belum dikonfigurasi. getRecentUpdates dilewati.');
+    return { success: false, chats: [], error: 'TELEGRAM_BOT_TOKEN belum dikonfigurasi' };
+  }
+
   try {
-    const response = await fetch(`${TELEGRAM_API_BASE}/getUpdates?offset=${lastUpdateId + 1}`);
+    const response = await fetch(`${apiBase}/getUpdates?offset=${lastUpdateId + 1}`);
     const result = await response.json();
     if (result.ok && Array.isArray(result.result)) {
       const chats = result.result
@@ -284,11 +304,17 @@ async function handleTelegramCallbackQuery(cq) {
   const senderUsername = from.username || '';
   const senderName = `${from.first_name || ''} ${from.last_name || ''}`.trim() || from.username || 'Teknisi Lapangan';
 
+  const apiBase = getTelegramApiBase();
+  if (!apiBase) {
+    console.warn('[Telegram Service] TELEGRAM_BOT_TOKEN belum dikonfigurasi. Callback query dilewati.');
+    return;
+  }
+
   // Tangani aksi Lihat Tiket (view_ID)
   if (data.startsWith('view_')) {
     const tugasId = parseInt(data.replace('view_', ''), 10);
     const baseUrl = (process.env.APP_FRONTEND_URL || 'https://sto-telkom.vercel.app').replace(/\/+$/, '');
-    await fetch(`${TELEGRAM_API_BASE}/answerCallbackQuery`, {
+    await fetch(`${apiBase}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -367,7 +393,7 @@ async function handleTelegramCallbackQuery(cq) {
     }).eq('id', tugasId);
 
     // 4. Jawab callback query Telegram dengan alert modal resmi
-    await fetch(`${TELEGRAM_API_BASE}/answerCallbackQuery`, {
+    await fetch(`${apiBase}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -406,7 +432,8 @@ async function handleTelegramCallbackQuery(cq) {
     });
 
     // Notifikasi privat langsung ke pengirim jika chat ID valid
-    if (senderChatId && senderChatId !== defaultGroupId) {
+    const defaultGroupId = getDefaultGroupId();
+    if (senderChatId && (!defaultGroupId || senderChatId !== defaultGroupId)) {
       try {
         await sendTelegramMessage(
           `✅ <b>KLAIM TIKET TELKOM AKSES BERHASIL</b>\n\nTiket #${esc(tugasId)} telah terikat ke akun Anda (${esc(assignedUserName)}).\nSilakan ajukan material di portal jika diperlukan, lalu menuju lokasi pelanggan.\n\n👉 <a href="${esc(magicLink)}">Buka Portal Tiket</a>`,
@@ -426,11 +453,13 @@ async function handleTelegramCallbackQuery(cq) {
  */
 async function pollTelegramUpdates() {
   if (!isTelegramEnabled()) return;
+  const apiBase = getTelegramApiBase();
+  if (!apiBase) return;
   if (isPollingActive) return;
   isPollingActive = true;
 
   try {
-    const res = await fetch(`${TELEGRAM_API_BASE}/getUpdates?offset=${lastUpdateId + 1}&timeout=3`);
+    const res = await fetch(`${apiBase}/getUpdates?offset=${lastUpdateId + 1}&timeout=3`);
     const data = await res.json();
 
     if (data.ok && Array.isArray(data.result)) {
@@ -453,14 +482,16 @@ async function pollTelegramUpdates() {
   }
 }
 
-// Jalankan polling setiap 4 detik untuk merespons tombol inline teknisi (hanya jika aktif)
+// Jalankan polling setiap 4 detik untuk merespons tombol inline teknisi (hanya jika aktif & token tersedia)
 let pollInterval = null;
-if (isTelegramEnabled()) {
+if (isTelegramEnabled() && getBotToken()) {
   pollInterval = setInterval(pollTelegramUpdates, 4000);
   if (pollInterval && typeof pollInterval.unref === 'function') {
     pollInterval.unref();
   }
   pollTelegramUpdates().catch(() => {});
+} else if (isTelegramEnabled()) {
+  console.warn('[Telegram Service] TELEGRAM_ENABLED=true tetapi TELEGRAM_BOT_TOKEN kosong. Polling dilewati.');
 }
 
 /**
@@ -470,6 +501,13 @@ async function sendTelegramMessage(text, target = null, options = {}) {
   if (!isTelegramEnabled()) {
     return { success: true, count: 0, disabled: true, message: 'Broadcast Telegram dinonaktifkan sementara.' };
   }
+
+  const apiBase = getTelegramApiBase();
+  if (!apiBase) {
+    console.warn('[Telegram Service] TELEGRAM_BOT_TOKEN belum dikonfigurasi. sendTelegramMessage dilewati.');
+    return { success: false, deliveredCount: 0, disabled: true, error: 'TELEGRAM_BOT_TOKEN belum dikonfigurasi' };
+  }
+
   let targets = [];
 
   if (target && typeof target === 'string' && target !== 'all' && target !== 'teknisi' && target !== 'gudang') {
@@ -477,11 +515,16 @@ async function sendTelegramMessage(text, target = null, options = {}) {
   } else if (Array.isArray(target) && target.length > 0) {
     targets = target.map(String);
   } else {
-    const defaultGroup = process.env.TELEGRAM_GROUP_ID || '-1003981401195';
-    targets = [defaultGroup];
+    const defaultGroup = getDefaultGroupId();
+    if (defaultGroup) targets.push(defaultGroup);
     registeredChatIds.forEach(id => {
-      if (!targets.includes(id)) targets.push(id);
+      if (id && !targets.includes(id)) targets.push(id);
     });
+  }
+
+  if (targets.length === 0) {
+    console.warn('[Telegram Service] TELEGRAM_GROUP_ID / TELEGRAM_CHAT_ID belum dikonfigurasi. Pengiriman dilewati.');
+    return { success: false, deliveredCount: 0, disabled: true, error: 'Target chat_id belum dikonfigurasi' };
   }
 
   const results = [];
@@ -497,7 +540,7 @@ async function sendTelegramMessage(text, target = null, options = {}) {
         ...options
       };
 
-      const response = await fetch(`${TELEGRAM_API_BASE}/sendMessage`, {
+      const response = await fetch(`${apiBase}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -588,7 +631,15 @@ function templateTiketBaru(param1, param2, param3) {
   const targetUrl = (magicUrl || baseUrl).replace(/\/+$/, '');
   const mapsUrl = formatMapsUrl(tugas.target_lat || tugas.latitude, tugas.target_lng || tugas.longitude, meta.address);
   const kontakHtml = formatPhoneLinks(meta.pelangganTelp);
-  const isAssigned = mode === 'assigned' && Boolean(teknisiNama || tugas.teknisi_id);
+  const rawTechId = Number(tugas.teknisi_id);
+  const cleanTechName = String(teknisiNama || '').trim();
+  const isPoolTech =
+    !tugas.teknisi_id ||
+    Number.isNaN(rawTechId) ||
+    rawTechId === 0 ||
+    rawTechId === 99 ||
+    cleanTechName.toLowerCase().includes('siaga pool');
+  const isAssigned = mode === 'assigned' && !isPoolTech && Boolean(cleanTechName || rawTechId);
 
   const headerTag = isAssigned
     ? '📌 <b>[TELKOM AKSES STO PAYAKUMBUH — PENUGASAN LANGSUNG]</b>'
@@ -683,9 +734,24 @@ function templateKlaimTiket({ tugas = {}, teknisiNama = 'Teknisi Lapangan', magi
 /**
  * FASE 2: Notifikasi Permohonan Material ke Grup Gudang & Pimpinan
  */
-function templatePermohonanMaterial({ tugas, permohonan, permohonanIds = [], tugasIds = [], items = [], teknisiNama = 'Teknisi Lapangan', catatan = '', baseUrl = null }) {
+function templatePermohonanMaterial({ tugas, tugasList = [], permohonan, permohonanIds = [], tugasIds = [], items = [], teknisiNama = 'Teknisi Lapangan', catatan = '', baseUrl = null }) {
   const defaultFrontend = (baseUrl || getAppFrontendUrl()).replace(/\/+$/, '');
   const meta = parseTaskLocationMeta(tugas?.lokasi, tugas?.pelanggan_nama, tugas?.pelanggan_telp, catatan || tugas?.keterangan);
+
+  const resolvedTugasList = Array.isArray(tugasList) && tugasList.length > 0 ? tugasList : (tugas ? [tugas] : []);
+  const isBatchTasks = tugasIds.length > 1 || resolvedTugasList.length > 1;
+  const pelangganSummary = isBatchTasks && resolvedTugasList.length > 1
+    ? resolvedTugasList.map(t => {
+        const m = parseTaskLocationMeta(t?.lokasi, t?.pelanggan_nama, t?.pelanggan_telp);
+        return `#${t.id} ${m.pelangganNama}`;
+      }).join(', ')
+    : meta.pelangganNama;
+  const alamatSummary = isBatchTasks && resolvedTugasList.length > 1
+    ? resolvedTugasList.map(t => {
+        const m = parseTaskLocationMeta(t?.lokasi, t?.pelanggan_nama, t?.pelanggan_telp);
+        return `#${t.id}: ${m.address}`;
+      }).join(' | ')
+    : meta.address;
 
   const maxItemsToShow = 20;
   const shownItems = items.slice(0, maxItemsToShow);
@@ -722,8 +788,8 @@ function templatePermohonanMaterial({ tugas, permohonan, permohonanIds = [], tug
     `🔖 <b>No. Permohonan:</b> ${reqLabel}`,
     `📋 <b>Tiket:</b> ${tiketLabel}`,
     `👷 <b>Pemohon:</b> <b>${esc(teknisiNama || 'Teknisi Lapangan')}</b>`,
-    `👤 <b>Pelanggan:</b> ${esc(meta.pelangganNama)}`,
-    `📍 <b>Alamat:</b> ${esc(meta.address)}`,
+    `👤 <b>Pelanggan:</b> ${esc(pelangganSummary)}`,
+    `📍 <b>Alamat:</b> ${esc(alamatSummary)}`,
     TELEGRAM_SEPARATOR,
     `📝 <b>Rincian Material:</b>`,
     daftarItems,
@@ -852,7 +918,10 @@ function templateClosingBastp({
 }
 
 module.exports = {
-  BOT_TOKEN,
+  get BOT_TOKEN() {
+    return getBotToken();
+  },
+  getBotToken,
   TELEGRAM_SEPARATOR,
   esc,
   truncateTelegramMessage,

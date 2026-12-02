@@ -73,11 +73,20 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   const [activeStep, setActiveStep] = useState(1); // Step 1: Teknis & SN, Step 2: Rekonsiliasi Material, Step 3: Foto & Selesai
 
   // 3. DAFTAR MATERIAL YANG AKAN DIREKONSILIASI
-  // Cari barang yang diajukan pada tiket ini dari permohonan yang disetujui / dirilis
+  // Cari barang yang diajukan pada tiket ini dari permohonan yang disetujui / dirilis (mendukung batch)
   const [materialList, setMaterialList] = useState([]);
+  const [batchPermInfo, setBatchPermInfo] = useState(null);
 
   useEffect(() => {
-    const taskPermohonanList = permohonan.filter(p => Number(p.tugas_id) === Number(tugasId));
+    const taskPermohonanList = permohonan.filter(p =>
+      p.status !== 'Rejected' &&
+      ((Array.isArray(p.tugas_ids) ? p.tugas_ids.map(Number).includes(Number(tugasId)) : false) || Number(p.tugas_id) === Number(tugasId))
+    );
+    const batchMatch = taskPermohonanList.find(p => Array.isArray(p.tugas_ids) && p.tugas_ids.length > 1);
+    setBatchPermInfo(batchMatch ? {
+      id: batchMatch.id,
+      tugasIds: batchMatch.tugas_ids.map(Number)
+    } : null);
     let initialList = [];
 
     if (taskPermohonanList.length > 0) {
@@ -540,10 +549,22 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                 </div>
 
                 {/* Referensi Barang yang Diambil dari Gudang */}
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
-                    Referensi Material yang Diambil dari Gudang:
-                  </span>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      Referensi Material yang Diambil dari Gudang:
+                    </span>
+                    {batchPermInfo && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                        Pengambilan Material Batch ({batchPermInfo.tugasIds.length} Tiket: {batchPermInfo.tugasIds.map(id => `#${id}`).join(', ')})
+                      </span>
+                    )}
+                  </div>
+                  {batchPermInfo && (
+                    <p className="text-[10px] text-purple-300/90 leading-snug">
+                      Tiket ini termasuk dalam permohonan batch #{batchPermInfo.id}. Kuantitas di bawah merupakan total material gabungan yang diambil untuk {batchPermInfo.tugasIds.length} pelanggan.
+                    </p>
+                  )}
                   <div className="flex flex-wrap gap-1.5">
                     {materialList.map((m, idx) => (
                       <span key={idx} className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-300 font-mono text-[11px] border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 shadow-xs">

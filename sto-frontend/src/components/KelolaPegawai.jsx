@@ -145,7 +145,11 @@ export default function KelolaPegawai({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => approveUser(pu.id)}
+                    onClick={async () => {
+                      try {
+                        await approveUser(pu.id);
+                      } catch {}
+                    }}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition cursor-pointer flex items-center gap-1.5 active:scale-95"
                   >
                     <Check className="w-4 h-4" />
@@ -153,7 +157,11 @@ export default function KelolaPegawai({
                   </button>
                   <button
                     type="button"
-                    onClick={() => rejectUser(pu.id)}
+                    onClick={async () => {
+                      try {
+                        await rejectUser(pu.id);
+                      } catch {}
+                    }}
                     className="px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 border border-rose-500/30 font-bold text-xs transition cursor-pointer flex items-center gap-1"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -250,9 +258,11 @@ export default function KelolaPegawai({
                     {u.role !== 'pimpinan' ? (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           if (window.confirm(`Yakin ingin menghapus akun pegawai ${u.nama_lengkap}?`)) {
-                            rejectUser(u.id);
+                            try {
+                              await rejectUser(u.id);
+                            } catch {}
                           }
                         }}
                         className="p-1.5 rounded-lg border border-slate-700 bg-slate-900/60 hover:bg-rose-600/20 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition cursor-pointer inline-flex items-center justify-center"

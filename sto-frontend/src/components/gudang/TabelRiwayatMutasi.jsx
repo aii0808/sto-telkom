@@ -61,7 +61,14 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
     return permohonan
       .filter(p => p.status === 'Released')
       .map(p => {
-        const parentTask = tugas.find(t => Number(t.id) === Number(p.tugas_id) || (Array.isArray(p.tugas_ids) && p.tugas_ids.map(Number).includes(Number(t.id))));
+        const ticketIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
+          ? Array.from(new Set(p.tugas_ids.map(Number).filter(n => !Number.isNaN(n) && n > 0)))
+          : (p.tugas_id ? [Number(p.tugas_id)] : []);
+        const isBatch = ticketIds.length > 1;
+        const batchTasks = ticketIds
+          .map(tid => tugas.find(t => Number(t.id) === tid))
+          .filter(Boolean);
+        const parentTask = batchTasks[0] || tugas.find(t => Number(t.id) === Number(p.tugas_id));
         const tech = users.find(u => Number(u.id) === Number(parentTask?.teknisi_id || p.teknisi_id)) || { nama_lengkap: p.teknisi_nama || 'Teknisi Lapangan' };
         const details = detailPermohonan
           .filter(d => Number(d.permohonan_id) === Number(p.id))
@@ -72,6 +79,9 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
 
         return {
           ...p,
+          ticketIds,
+          isBatch,
+          batchTasks,
           parentTask,
           tech,
           details
@@ -82,22 +92,25 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
   const filteredMutasi = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return releasedRequests.filter(rel => {
-      const isDone = rel.parentTask?.status === 'Done';
+      const isDone = rel.batchTasks.length > 0
+        ? rel.batchTasks.every(t => t.status === 'Done')
+        : rel.parentTask?.status === 'Done';
       if (filterStatus === 'installed' && !isDone) return false;
       if (filterStatus === 'on-hand' && isDone) return false;
 
       if (!q) return true;
 
-      const cust = parseTaskDetails(rel.parentTask);
+      const tasksToCheck = rel.batchTasks.length > 0 ? rel.batchTasks : (rel.parentTask ? [rel.parentTask] : []);
       const matchId = String(rel.id).includes(q);
-      const matchTicket = String(rel.tugas_id || '').includes(q) ||
-        (Array.isArray(rel.tugas_ids) && rel.tugas_ids.some(tid => String(tid).includes(q)));
+      const matchTicket = rel.ticketIds.some(tid => String(tid).includes(q)) || String(rel.tugas_id || '').includes(q);
       const matchTech = (rel.tech?.nama_lengkap || '').toLowerCase().includes(q);
-      const matchCustomer = (cust.name || '').toLowerCase().includes(q) || (cust.telp || '').includes(q);
-      const matchLoc = (cust.address || '').toLowerCase().includes(q);
+      const matchCustomer = tasksToCheck.some(t => {
+        const cust = parseTaskDetails(t);
+        return (cust.name || '').toLowerCase().includes(q) || (cust.telp || '').includes(q) || (cust.address || '').toLowerCase().includes(q);
+      });
       const matchMaterial = rel.details.some(d => (d.item?.nama_barang || '').toLowerCase().includes(q));
 
-      return matchId || matchTicket || matchTech || matchCustomer || matchLoc || matchMaterial;
+      return matchId || matchTicket || matchTech || matchCustomer || matchMaterial;
     });
   }, [releasedRequests, searchQuery, filterStatus]);
 
@@ -105,15 +118,27 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
     const headers = ['ID Permohonan', 'Tanggal / Waktu Rilis', 'Teknisi Penerima', 'Tiket Acuan', 'Nama Pelanggan', 'Alamat / Lokasi', 'Material yang Diserahkan', 'Status Pemasangan'];
     const rows = filteredMutasi.map(m => {
       const cust = parseTaskDetails(m.parentTask);
+      const customerNames = m.isBatch && m.batchTasks.length > 0
+        ? m.batchTasks.map(t => parseTaskDetails(t).name).filter(Boolean).join(', ')
+        : (cust.name || '-');
+      const customerAddresses = m.isBatch && m.batchTasks.length > 0
+        ? m.batchTasks.map(t => `#${t.id}: ${parseTaskDetails(t).address || '-'}`).join(' | ')
+        : (cust.address || '-');
+      const ticketLabel = m.isBatch
+        ? `Batch (${m.ticketIds.map(id => `#${id}`).join(', ')})`
+        : (m.ticketIds[0] ? `#${m.ticketIds[0]}` : '-');
+      const isDone = m.batchTasks.length > 0
+        ? m.batchTasks.every(t => t.status === 'Done')
+        : m.parentTask?.status === 'Done';
       return [
         `"REQ-${m.id}"`,
         `"${m.waktu_rilis || m.tanggal || '-'}"`,
         `"${m.tech?.nama_lengkap || m.teknisi_nama || '-'}"`,
-        `"${m.tugas_id ? `#${m.tugas_id}` : (m.tugas_ids ? m.tugas_ids.join(', #') : '-')}"`,
-        `"${(cust.name || '-').replace(/"/g, '""')}"`,
-        `"${(cust.address || '-').replace(/"/g, '""')}"`,
+        `"${ticketLabel}"`,
+        `"${customerNames.replace(/"/g, '""')}"`,
+        `"${customerAddresses.replace(/"/g, '""')}"`,
         `"${m.details.map(d => `${d.item?.nama_barang || 'Item'} (${d.jumlah_minta || d.jumlah} ${d.item?.satuan || 'pcs'})`).join(', ')}"`,
-        `"${m.parentTask?.status === 'Done' ? 'Terpasang di Pelanggan' : 'Dibawa Teknisi (In-Hand)'}"`
+        `"${isDone ? 'Terpasang di Pelanggan' : 'Dibawa Teknisi (In-Hand)'}"`
       ];
     });
 
@@ -207,10 +232,24 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredMutasi.map((rel) => {
-            const isDone = rel.parentTask?.status === 'Done';
+            const isDone = rel.batchTasks.length > 0
+              ? rel.batchTasks.every(t => t.status === 'Done')
+              : rel.parentTask?.status === 'Done';
             const odp = formatOdpCode(rel.parentTask?.odp_id ?? rel.parentTask?.bastp?.odp_id, odpList);
-            const sn = rel.parentTask?.sn_ont || rel.parentTask?.bastp?.sn_ont || 'ZTEGC8B90112';
+            const sn = rel.parentTask?.sn_ont || rel.parentTask?.bastp?.sn_ont || '-';
             const cust = parseTaskDetails(rel.parentTask);
+            const batchCustomerNames = rel.batchTasks
+              .map(t => parseTaskDetails(t).name)
+              .filter(Boolean);
+            const batchAddressText = rel.batchTasks
+              .map(t => `#${t.id}: ${parseTaskDetails(t).address || t.lokasi || '-'}`)
+              .join(' | ');
+            const customerTitle = rel.isBatch && batchCustomerNames.length > 0
+              ? `${batchCustomerNames.join(', ')} (${rel.ticketIds.length} Pelanggan)`
+              : `${cust.name}${cust.telp ? ` • ${cust.telp}` : ''}`;
+            const addressTitle = rel.isBatch && batchAddressText
+              ? batchAddressText
+              : (cust.address || 'Payakumbuh');
 
             return (
               <div
@@ -223,23 +262,28 @@ export default function TabelRiwayatMutasi({ onViewBastp }) {
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-xs font-bold text-slate-400">Permohonan #{rel.id}</span>
                       <span className="text-[11px] text-slate-500">•</span>
-                      <span className="font-mono text-xs text-amber-500 font-semibold">
-                        Tiket #{rel.tugas_id || (Array.isArray(rel.tugas_ids) ? rel.tugas_ids.join(', #') : '')}
+                      <span className={`font-mono text-xs font-semibold ${rel.isBatch ? 'text-purple-400' : 'text-amber-500'}`}>
+                        {rel.isBatch
+                          ? `Batch (${rel.ticketIds.map(id => `#${id}`).join(', ')})`
+                          : `Tiket #${rel.ticketIds[0] || rel.tugas_id || '-'}`}
                       </span>
                     </div>
 
-                    {/* Baris 1: Nama Pelanggan • No. Telepon */}
-                    <div className={`text-sm font-medium ${isDark ? 'text-white' : 'text-slate-900'} mt-1 truncate`}>
-                      {cust.name} {cust.telp ? `• ${cust.telp}` : ''}
+                    {/* Baris 1: Nama Pelanggan (atau Daftar Singkat Batch) */}
+                    <div
+                      className={`text-sm font-medium ${isDark ? 'text-white' : 'text-slate-900'} mt-1 truncate`}
+                      title={customerTitle}
+                    >
+                      {customerTitle}
                     </div>
 
                     {/* Baris 2: Alamat / Wilayah pekerjaan */}
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 truncate">
+                    <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 truncate" title={addressTitle}>
                       <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                      <span className="truncate">{cust.address || 'Payakumbuh'}</span>
+                      <span className="truncate">{addressTitle}</span>
                     </div>
 
                     <div className="text-[11px] text-slate-400 mt-1">

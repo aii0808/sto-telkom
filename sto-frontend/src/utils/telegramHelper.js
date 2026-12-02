@@ -1,16 +1,11 @@
 /**
  * ============================================================================
- * TELEGRAM NOTIFICATION DISPATCHER (Dual-Dispatch: Express API + Direct Bot API)
+ * TELEGRAM NOTIFICATION DISPATCHER (Strict Backend Relay via Express API)
  * ============================================================================
- * Menjamin notifikasi Telegram terkirim aman & bebas error entitas HTML:
- * 1. Mencoba via backend Express lokal (/api/telegram/send) jika backend aktif.
- * 2. Jika backend offline / error / di hosting Vercel, otomatis fallback
- *    mengirim langsung ke Telegram Bot API dengan sanitasi HTML & batas 4000 char.
+ * Seluruh pengiriman pesan Telegram dirutekan ke Backend Express (/api/telegram/send)
+ * agar token bot Telegram tetap aman di environment server dan tidak bocor di client bundle.
  * ============================================================================
  */
-
-const TELEGRAM_BOT_TOKEN = '8893464249:AAFhp-jmadAfKHrYfM56EzWyLN2d9_iaMm4';
-const TELEGRAM_CHAT_ID = '-1003981401195';
 
 export const TELEGRAM_SEPARATOR = '━━━━━━━━━━━━━━━━━━━━';
 export const TELEGRAM_MAX_LENGTH = 4000;
@@ -118,17 +113,66 @@ export const formatTelegramMapsUrl = (latitude, longitude, address = '') => {
   return '';
 };
 
+export const isOpenPoolTechnician = (teknisiId, teknisiNama = '') => {
+  const cleanName = String(teknisiNama || '').trim().toLowerCase();
+  if (cleanName.includes('siaga pool')) return true;
+  if (teknisiId === null || teknisiId === undefined || teknisiId === '') return true;
+  const parsedId = Number(teknisiId);
+  return Number.isNaN(parsedId) || parsedId === 0 || parsedId === 99;
+};
+
+/**
+ * Bangun template pesan Telegram SPK Tiket Baru dengan deteksi otomatis Open Pool vs Penugasan Langsung.
+ */
+export const buildNewTicketTelegramMessage = ({
+  tugas = {},
+  odpKode = 'Titik ODP Belum Ditentukan',
+  teknisiId = null,
+  teknisiNama = '',
+  latitude = null,
+  longitude = null,
+  address = '',
+  portalUrl = 'https://sto-telkom.vercel.app'
+}) => {
+  const isOpenPool = isOpenPoolTechnician(teknisiId ?? tugas.teknisi_id, teknisiNama);
+  const cleanAddress = address || tugas.lokasi || 'Alamat belum terdata';
+  const mapsUrl = formatTelegramMapsUrl(latitude, longitude, cleanAddress);
+  const kontakHtml = formatTelegramPhoneLinks(tugas.pelanggan_telp);
+
+  const headerLine = isOpenPool
+    ? `🚨 <b>[TELKOM AKSES STO PAYAKUMBUH — SPK BARU]</b>`
+    : `📌 <b>[TELKOM AKSES STO PAYAKUMBUH — PENUGASAN LANGSUNG]</b>`;
+
+  const statusLine = isOpenPool
+    ? `📊 <b>Status:</b> <code>OPEN POOL — Menunggu Klaim Teknisi</code>`
+    : `👷 <b>Teknisi Ditugaskan:</b> ${escTelegramHtml(teknisiNama || 'Teknisi Lapangan')}\n📊 <b>Status:</b> <code>ASSIGNED — Menunggu Pengerjaan</code>`;
+
+  return truncateTelegramMessage([
+    headerLine,
+    TELEGRAM_SEPARATOR,
+    `📋 <b>Tiket:</b> #${escTelegramHtml(tugas.id)} • <b>${escTelegramHtml(tugas.jenis_kerja || 'Penugasan Lapangan')}</b>`,
+    `🔌 <b>ODP Target:</b> <code>${escTelegramHtml(odpKode)}</code>`,
+    `👤 <b>Pelanggan:</b> ${escTelegramHtml(tugas.pelanggan_nama || 'Pelanggan Belum Terdata')}`,
+    `📞 <b>Kontak:</b> ${kontakHtml}`,
+    `📍 <b>Alamat:</b> ${escTelegramHtml(cleanAddress)}${mapsUrl ? ` (<a href="${escTelegramHtml(mapsUrl)}">Buka Maps</a>)` : ''}`,
+    tugas.keterangan ? `📝 <b>Instruksi NOC:</b> ${escTelegramHtml(tugas.keterangan)}` : null,
+    statusLine,
+    `⏱️ <b>Target SLA:</b> &lt; 3 Jam (Prioritas Operasional)`,
+    TELEGRAM_SEPARATOR,
+    `👉 <a href="${escTelegramHtml(portalUrl)}">Buka Detail Tiket di Portal</a>`
+  ].filter(Boolean).join('\n'));
+};
+
 export const sendTelegramAlert = async (text, options = {}) => {
   if (!text) return false;
   const safeText = truncateTelegramMessage(text);
+  const apiBase = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
 
-  // 1. Coba kirim via Express Backend API (timeout 1200ms)
-  let sentViaBackend = false;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    const timer = setTimeout(() => controller.abort(), 1500);
 
-    const res = await fetch('http://localhost:5000/api/telegram/send', {
+    const res = await fetch(`${apiBase}/telegram/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -141,48 +185,18 @@ export const sendTelegramAlert = async (text, options = {}) => {
       signal: controller.signal
     });
     clearTimeout(timer);
+
     if (res.ok) {
-      sentViaBackend = true;
       console.log('[TelegramAlert] Berhasil terkirim via Backend Express.');
       return true;
-    } else {
-      console.error('[TelegramBot Error]: Backend Express merespons status', res.status);
     }
+
+    console.warn('[TelegramAlert] Backend Express merespons status', res.status, '- pesan Telegram dilewati.');
+    return false;
   } catch (backendErr) {
-    // Backend offline / mode standalone / Vercel
-    if (backendErr?.name !== 'AbortError') {
-      console.warn('[TelegramAlert] Backend offline, beralih ke fallback Telegram Bot API:', backendErr?.message || backendErr);
-    }
+    console.warn('[TelegramAlert] Backend Express offline/unreachable, pesan Telegram dilewati dengan aman:', backendErr?.message || backendErr);
+    return false;
   }
-
-  // 2. Direct Fallback ke Telegram Bot API (HTTPS Langsung dari Browser)
-  if (!sentViaBackend) {
-    try {
-      const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: TELEGRAM_CHAT_ID,
-          text: safeText,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-          ...options
-        })
-      });
-
-      const data = await response.json();
-      if (data && data.ok) {
-        console.log('[TelegramAlert] Berhasil terkirim langsung via Telegram Bot API (ID:', data.result?.message_id, ')');
-        return true;
-      } else {
-        console.error('[TelegramBot Error]:', data?.description || data);
-      }
-    } catch (err) {
-      console.error('[TelegramBot Error]:', err.message);
-    }
-  }
-
-  return false;
 };
 
 export default sendTelegramAlert;

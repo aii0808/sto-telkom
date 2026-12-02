@@ -28,6 +28,7 @@ const barangRoutes = require('./routes/barangRoutes');
 const odpRoutes = require('./routes/odpRoutes');
 const telegramRoutes = require('./routes/telegramRoutes');
 const trackingRoutes = require('./routes/trackingRoutes');
+const userRoutes = require('./routes/userRoutes');
 
 // Inisialisasi aplikasi Express
 const app = express();
@@ -35,8 +36,9 @@ const app = express();
 // Middleware 1: CORS agar aplikasi frontend (React di port 5173) diizinkan mengakses API ini
 app.use(cors());
 
-// Middleware 2: JSON Parser agar backend bisa membaca body request format JSON
-app.use(express.json());
+// Middleware 2: JSON Parser (limit 15mb untuk menampung 3-4 foto bukti BASTP terkompresi)
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
 // Rute Dasar: Pengecekan server hidup/aktif
 app.get('/', (req, res) => {
@@ -56,6 +58,7 @@ app.use('/api/odp', odpRoutes);                 // Pemetaan Titik ODP / Jaringan
 app.use('/api/telegram', telegramRoutes);       // Integrasi Bot Telegram @sto_pyk_bot
 app.use('/api/tracking', trackingRoutes);       // Pelacakan GPS teknisi
 app.use('/api/laporan', laporanRoutes);         // Berita acara & audit laporan
+app.use('/api/users', userRoutes);              // Verifikasi & manajemen akun pegawai
 
 // Mengekspor objek app agar bisa dijalankan oleh server.js
 module.exports = app;

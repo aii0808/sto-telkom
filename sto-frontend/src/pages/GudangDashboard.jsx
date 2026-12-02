@@ -555,7 +555,10 @@ export default function GudangDashboard() {
                     Permohonan Material Teknisi ({approvedRequests.length} Menunggu Otorisasi)
                   </div>
                   <div className="text-[11px] text-slate-300 mt-0.5">
-                    Teknisi <strong>{approvedRequests[0]?.tech?.nama_lengkap || 'Teknisi'}</strong> mengajukan kebutuhan barang untuk Tiket #{approvedRequests[0]?.tugas_id}.
+                    Teknisi <strong>{approvedRequests[0]?.tech?.nama_lengkap || 'Teknisi'}</strong> mengajukan kebutuhan barang untuk{' '}
+                    {Array.isArray(approvedRequests[0]?.tugas_ids) && approvedRequests[0].tugas_ids.length > 1
+                      ? `Batch (${approvedRequests[0].tugas_ids.map(id => `#${id}`).join(', ')})`
+                      : `Tiket #${approvedRequests[0]?.tugas_id}`}.
                   </div>
                 </div>
               </div>

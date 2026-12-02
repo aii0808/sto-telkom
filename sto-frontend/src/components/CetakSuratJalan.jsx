@@ -6,7 +6,7 @@ import { parseTaskDetails, formatDateId } from '../utils/taskFormatter';
 
 export default function CetakSuratJalan({ initialRequestId = null }) {
   const { isDark } = useTheme();
-  const { permohonan, detailPermohonan, barang, tugas, users } = useApp();
+  const { permohonan, detailPermohonan, barang, tugas, users, currentUser } = useApp();
 
   // Permohonan yang valid untuk dicetak: Released (sudah keluar) atau Approved (siap disiapkan/dirilis)
   const validRequests = useMemo(() => {
@@ -43,13 +43,36 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
   const taskIds = Array.isArray(activeRequest?.tugas_ids) && activeRequest.tugas_ids.length > 0
     ? activeRequest.tugas_ids.map(Number)
     : (activeRequest?.tugas_id ? [Number(activeRequest.tugas_id)] : []);
-  const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)));
+  const parentTasks = tugas.filter(t => taskIds.includes(Number(t.id)) || Number(t.id) === Number(activeRequest?.tugas_id));
   const activeTask = parentTasks[0] || tugas.find(t => Number(t.id) === Number(activeRequest?.tugas_id));
   const activeTech = users.find(u => Number(u.id) === Number(activeTask?.teknisi_id || activeRequest?.teknisi_id)) || {
     nama_lengkap: activeRequest?.teknisi_nama || 'Teknisi Lapangan',
     id: activeRequest?.teknisi_id || 2
   };
   const isBatch = Array.isArray(activeRequest?.tugas_ids) && activeRequest.tugas_ids.length > 1;
+
+  const loggedInUser = useMemo(() => {
+    if (currentUser) return currentUser;
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
+  }, [currentUser]);
+
+  const gudangOfficerName = useMemo(() => {
+    const recordedName = activeRequest?.petugas_gudang || activeRequest?.released_by_name || activeRequest?.released_by;
+    if (recordedName && String(recordedName).trim()) return String(recordedName).trim();
+    if (loggedInUser?.role === 'gudang') {
+      const n = loggedInUser.nama_lengkap || loggedInUser.nama || loggedInUser.name;
+      if (n && String(n).trim()) return String(n).trim();
+    }
+    const gudangStaff = (users || []).find(u => u.role === 'gudang');
+    const staffName = gudangStaff?.nama_lengkap || gudangStaff?.nama || gudangStaff?.name;
+    if (staffName && String(staffName).trim()) return String(staffName).trim();
+    const fallbackLogged = loggedInUser?.nama_lengkap || loggedInUser?.nama || loggedInUser?.name;
+    return (fallbackLogged && String(fallbackLogged).trim()) || 'Petugas Gudang STO';
+  }, [activeRequest, loggedInUser, users]);
 
   const requestDetails = detailPermohonan
     .filter(d => Number(d.permohonan_id) === Number(activeRequest?.id))
@@ -124,7 +147,7 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
 
       {/* Official Printable Sheet */}
       {activeRequest ? (
-        <div className={`printable-sj-sheet p-4 sm:p-8 rounded-2xl border ${isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'} shadow-2xl print-card`}>
+        <div className={`printable-sj-sheet p-4 sm:p-8 rounded-2xl border ${isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'} shadow-2xl print-card print:bg-white print:text-slate-900 print:border-none print:shadow-none`}>
           
           {/* Header */}
           <div className="border-b-2 border-burgundy-600 pb-4 mb-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
@@ -163,38 +186,52 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
           {/* Details */}
           {(() => {
             return (
-              <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl border ${isDark ? 'border-slate-800 bg-slate-950/40 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-800'} print-table mb-6 text-xs print-text-dark`}>
+              <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl border ${isDark ? 'border-slate-800 bg-slate-950/40 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-800'} print:bg-slate-50 print:border-slate-300 print:text-slate-900 mb-6 text-xs print-text-dark`}>
                 <div className="space-y-1.5">
                   <div>
-                    <strong className="text-slate-400">Nomor Tiket:</strong>{' '}
-                    {isBatch ? `Batch (${activeRequest.tugas_ids.map(id => `#${id}`).join(', ')})` : `#${activeTask?.id || activeRequest.tugas_id}`}
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Nomor Tiket:</strong>{' '}
+                    <span className="print:text-slate-900">
+                      {isBatch ? `Batch (${activeRequest.tugas_ids.map(id => `#${id}`).join(', ')})` : `#${activeTask?.id || activeRequest.tugas_id}`}
+                    </span>
                   </div>
                   <div>
-                    <strong className="text-slate-400">Jenis Pekerjaan:</strong>{' '}
-                    {activeTask?.jenis_kerja || 'Pemasangan Baru (PSB)'} {isBatch ? '(Borongan Multi-Pelanggan)' : ''}
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Jenis Pekerjaan:</strong>{' '}
+                    <span className="print:text-slate-900">
+                      {activeTask?.jenis_kerja || 'Pemasangan Baru (PSB)'} {isBatch ? '(Borongan Multi-Pelanggan)' : ''}
+                    </span>
                   </div>
                   <div>
-                    <strong className="text-slate-400">Status Dokumen:</strong>{' '}
-                    <span className={activeRequest.status === 'Approved' ? 'text-amber-500 font-bold' : 'text-emerald-500 font-bold'}>
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Status Dokumen:</strong>{' '}
+                    <span className={activeRequest.status === 'Approved' ? 'text-amber-500 print:text-amber-700 font-bold' : 'text-emerald-500 print:text-emerald-700 font-bold'}>
                       {activeRequest.status === 'Approved' ? 'Disetujui Pimpinan (Persiapan Rilis Gudang)' : 'Telah Diserahkan (Released)'}
                     </span>
                   </div>
                   <div>
-                    <strong className="text-slate-400">Nama Pelanggan:</strong>{' '}
-                    {isBatch
-                      ? parentTasks.map(t => parseTaskDetails(t).name).filter(Boolean).join(', ')
-                      : `${parseTaskDetails(activeTask).name} ${parseTaskDetails(activeTask).telp ? `(${parseTaskDetails(activeTask).telp})` : ''}`}
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Nama Pelanggan:</strong>{' '}
+                    <span className="print:text-slate-900">
+                      {isBatch
+                        ? parentTasks.map(t => parseTaskDetails(t).name).filter(Boolean).join(', ')
+                        : `${parseTaskDetails(activeTask).name} ${parseTaskDetails(activeTask).telp ? `(${parseTaskDetails(activeTask).telp})` : ''}`}
+                    </span>
                   </div>
                   <div>
-                    <strong className="text-slate-400">Alamat Instalasi:</strong>{' '}
-                    {isBatch
-                      ? parentTasks.map(t => `#${t.id}: ${parseTaskDetails(t).address}`).join(' | ')
-                      : parseTaskDetails(activeTask).address}
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Alamat Instalasi:</strong>{' '}
+                    <span className="print:text-slate-900">
+                      {isBatch
+                        ? parentTasks.map(t => `#${t.id}: ${parseTaskDetails(t).address}`).join(' | ')
+                        : parseTaskDetails(activeTask).address}
+                    </span>
                   </div>
                 </div>
                 <div className="space-y-1.5 text-left sm:text-right">
-                  <div><strong className="text-slate-400">Teknisi Pengambil:</strong> {activeTech?.nama_lengkap || 'Teknisi Lapangan'}</div>
-                  <div><strong className="text-slate-400">Petugas Logistik:</strong> Siti Rahmawati</div>
+                  <div>
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Teknisi Pengambil:</strong>{' '}
+                    <span className="print:text-slate-900">{activeTech?.nama_lengkap || 'Teknisi Lapangan'}</span>
+                  </div>
+                  <div>
+                    <strong className="text-slate-500 dark:text-slate-400 print:text-slate-700">Petugas Logistik:</strong>{' '}
+                    <span className="print:text-slate-900">{gudangOfficerName}</span>
+                  </div>
                 </div>
               </div>
             );
@@ -202,8 +239,8 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
 
           {/* Items Table */}
           <div className="overflow-x-auto w-full mb-8 custom-scrollbar">
-            <table className={`w-full min-w-[560px] text-left text-xs ${isDark ? 'text-slate-300' : 'text-slate-800'} print-table`}>
-              <thead className={`${isDark ? 'bg-slate-950 text-slate-400 border-slate-800' : 'bg-slate-100 text-slate-700 border-slate-200'} uppercase text-[10px] tracking-wider border-b`}>
+            <table className={`w-full min-w-[560px] text-left text-xs ${isDark ? 'text-slate-300' : 'text-slate-800'} print:text-slate-900 print-table`}>
+              <thead className={`${isDark ? 'bg-slate-950 text-slate-400 border-slate-800' : 'bg-slate-100 text-slate-700 border-slate-200'} print:bg-slate-100 print:text-slate-900 print:border-slate-300 uppercase text-[10px] tracking-wider border-b`}>
                 <tr>
                   <th className="px-3 py-2.5 text-center w-12">No</th>
                   <th className="px-3 py-2.5 w-28">Kode Barang</th>
@@ -213,7 +250,7 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
                   <th className="px-3 py-2.5 text-center w-28 whitespace-nowrap">Kondisi Fisik</th>
                 </tr>
               </thead>
-              <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
+              <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-200'} print:divide-slate-300`}>
                 {requestDetails.map((detail, idx) => {
                   const itemName = (detail.item?.nama_barang || '').toLowerCase();
                   const itemKat = (detail.item?.kategori || '').toLowerCase();
@@ -272,23 +309,23 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
           </div>
 
           {/* Signatures */}
-          <div className={`pt-6 border-t ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-600'} grid grid-cols-2 gap-8 text-center text-xs print-text-dark`}>
+          <div className={`pt-6 border-t ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-600'} print:border-slate-300 print:text-slate-700 grid grid-cols-2 gap-8 text-center text-xs print-text-dark`}>
             <div>
-              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'} print-text-dark`}>Diserahkan Oleh (Petugas Gudang),</p>
+              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'} print:text-slate-900 print-text-dark`}>Diserahkan Oleh (Petugas Gudang),</p>
               <div className="h-20 flex items-center justify-center">
-                <span className="text-slate-500 italic text-[11px] print-text-dark">( Tanda Tangan &amp; Cap Gudang )</span>
+                <span className="text-slate-500 italic text-[11px] print:text-slate-600 print-text-dark">( Tanda Tangan &amp; Cap Gudang )</span>
               </div>
-              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>Siti Rahmawati</p>
-              <p className="text-[10px]">Staff Gudang &amp; Logistik STO</p>
+              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print:text-slate-900 print-text-dark underline`}>{gudangOfficerName}</p>
+              <p className="text-[10px] print:text-slate-700">Staff Gudang &amp; Logistik STO</p>
             </div>
 
             <div>
-              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'} print-text-dark`}>Diterima Lengkap Oleh (Teknisi Lapangan),</p>
+              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-800'} print:text-slate-900 print-text-dark`}>Diterima Lengkap Oleh (Teknisi Lapangan),</p>
               <div className="h-20 flex items-center justify-center">
-                <span className="text-slate-500 italic text-[11px] print-text-dark">( Tanda Tangan Penerima )</span>
+                <span className="text-slate-500 italic text-[11px] print:text-slate-600 print-text-dark">( Tanda Tangan Penerima )</span>
               </div>
-              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>{activeTech?.nama_lengkap || 'Ahmad Fadli'}</p>
-              <p className="text-[10px]">NIK: TA-{activeTech?.id || 2}9821</p>
+              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print:text-slate-900 print-text-dark underline`}>{activeTech?.nama_lengkap || 'Teknisi Lapangan STO'}</p>
+              <p className="text-[10px] print:text-slate-700">NIK: TA-{activeTech?.id || 2}9821</p>
             </div>
           </div>
 

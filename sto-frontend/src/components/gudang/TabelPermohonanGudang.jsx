@@ -54,7 +54,14 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
     return permohonan
       .filter(p => p.status !== 'Released' && p.status !== 'Rejected' && p.status !== 'Batal')
       .map(p => {
-        const parentTask = tugas.find(t => Number(t.id) === Number(p.tugas_id) || (Array.isArray(p.tugas_ids) && p.tugas_ids.map(Number).includes(Number(t.id))));
+        const taskIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
+          ? p.tugas_ids.map(Number)
+          : (p.tugas_id ? [Number(p.tugas_id)] : []);
+        const parentTasks = tugas.filter(t =>
+          (Array.isArray(p.tugas_ids) ? p.tugas_ids.map(Number).includes(Number(t.id)) : false) ||
+          Number(t.id) === Number(p.tugas_id)
+        );
+        const parentTask = parentTasks[0] || null;
         const tech = users.find(u => Number(u.id) === Number(parentTask?.teknisi_id || p.teknisi_id)) || { nama_lengkap: p.teknisi_nama || 'Teknisi Lapangan' };
         const details = detailPermohonan
           .filter(d => Number(d.permohonan_id) === Number(p.id))
@@ -73,6 +80,8 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
 
         return {
           ...p,
+          taskIds,
+          parentTasks,
           parentTask,
           tech,
           details,
@@ -177,17 +186,27 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
           {approvedRequests.map(req => {
             const cust = parseTaskDetails(req.parentTask);
+            const isReqBatch = (Array.isArray(req.taskIds) && req.taskIds.length > 1) || (Array.isArray(req.parentTasks) && req.parentTasks.length > 1);
             return (
             <div
               key={req.id}
               className={`${isDark ? 'bg-slate-900/90 border-slate-800 hover:border-amber-500/50' : 'bg-white border-slate-200 shadow-md hover:border-amber-500/70'} border rounded-3xl p-5 flex flex-col justify-between transition min-h-full`}
             >
               <div className="space-y-4 flex-1">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <span className="font-extrabold text-sm text-amber-500">Permohonan #{req.id}</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-extrabold text-sm text-amber-500">Permohonan #{req.id}</span>
+                    {isReqBatch && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                        Batch {req.taskIds.length} Tiket
+                      </span>
+                    )}
+                  </div>
                   <div className={`text-xs font-semibold ${isDark ? 'text-white' : 'text-slate-900'} mt-0.5`}>
-                    Tiket #{req.tugas_id || (req.tugas_ids && req.tugas_ids.join(', #'))} - {req.parentTask?.jenis_kerja || 'Instalasi & Perbaikan'}
+                    {isReqBatch
+                      ? `Batch (${req.taskIds.map(id => `#${id}`).join(', ')}) - ${req.parentTask?.jenis_kerja || 'Instalasi & Perbaikan'}`
+                      : `Tiket #${req.tugas_id || req.parentTask?.id || '-'} - ${req.parentTask?.jenis_kerja || 'Instalasi & Perbaikan'}`}
                   </div>
                 </div>
                 <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
@@ -208,16 +227,36 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
                   </div>
                 </div>
 
-                <div className={`pt-2 border-t ${isDark ? 'border-slate-800/80' : 'border-slate-200'} space-y-1`}>
-                  {/* Baris 1: Nama Pelanggan • No. Telepon */}
-                  <div className={`font-medium ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    {cust.name} {cust.telp ? `• ${cust.telp}` : ''}
-                  </div>
-                  {/* Baris 2: Alamat / Wilayah pekerjaan */}
-                  <div className="flex items-start gap-1.5 text-xs text-slate-400">
-                    <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-                    <span>{cust.address || 'Payakumbuh'}</span>
-                  </div>
+                <div className={`pt-2 border-t ${isDark ? 'border-slate-800/80' : 'border-slate-200'} space-y-1.5`}>
+                  {isReqBatch && req.parentTasks.length > 1 ? (
+                    req.parentTasks.map((t, tIdx) => {
+                      const tCust = parseTaskDetails(t);
+                      return (
+                        <div key={t.id} className={tIdx > 0 ? `pt-1.5 border-t ${isDark ? 'border-slate-800/60' : 'border-slate-200/80'}` : ''}>
+                          <div className={`font-medium ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                            <span className="font-mono text-amber-400 mr-1">#{t.id}</span>
+                            {tCust.name} {tCust.telp ? `• ${tCust.telp}` : ''}
+                          </div>
+                          <div className="flex items-start gap-1.5 text-xs text-slate-400">
+                            <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                            <span>{tCust.address || 'Payakumbuh'}</span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <>
+                      {/* Baris 1: Nama Pelanggan • No. Telepon */}
+                      <div className={`font-medium ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        {cust.name} {cust.telp ? `• ${cust.telp}` : ''}
+                      </div>
+                      {/* Baris 2: Alamat / Wilayah pekerjaan */}
+                      <div className="flex items-start gap-1.5 text-xs text-slate-400">
+                        <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                        <span>{cust.address || 'Payakumbuh'}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {req.catatan_teknisi && (

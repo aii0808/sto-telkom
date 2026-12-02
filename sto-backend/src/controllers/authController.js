@@ -76,11 +76,21 @@ exports.login = async (req, res) => {
     return errorResponse(res, 401, 'Password salah');
   }
 
+  const userStatusVerifikasi = user.status_verifikasi || 'Verified';
+  if (userStatusVerifikasi === 'Pending Approval') {
+    return errorResponse(
+      res,
+      403,
+      '⚠️ Akun Anda sedang menunggu persetujuan (approval) Pimpinan STO Telkom Akses Payakumbuh.'
+    );
+  }
+
   const userData = {
     id: user.id,
     nama_lengkap: user.nama_lengkap,
     role: user.role,
     email: user.email,
+    status_verifikasi: userStatusVerifikasi,
     telegram_chat_id: user.telegram_chat_id || null,
     username_telegram: user.username_telegram || null,
   };
@@ -90,7 +100,7 @@ exports.login = async (req, res) => {
 
 // 2. Endpoint Pendaftaran Akun Baru (Password Otomatis Di-hash Bcrypt)
 exports.register = async (req, res) => {
-  const { nama_lengkap, email, password, role } = req.body;
+  const { nama_lengkap, email, password, role, status_verifikasi } = req.body;
 
   if (!nama_lengkap || !email || !password) {
     return errorResponse(res, 400, 'Nama lengkap, email, dan password wajib diisi');
@@ -98,6 +108,9 @@ exports.register = async (req, res) => {
 
   const cleanEmail = String(email).toLowerCase().trim();
   const validRole = ['pimpinan', 'teknisi', 'gudang'].includes(role) ? role : 'teknisi';
+  const validStatus = ['Verified', 'Pending Approval'].includes(status_verifikasi)
+    ? status_verifikasi
+    : 'Verified';
 
   // Cek apakah email sudah terdaftar
   const { data: existingUser } = await supabase
@@ -121,10 +134,11 @@ exports.register = async (req, res) => {
           nama_lengkap: nama_lengkap.trim(),
           email: cleanEmail,
           password: hashedPassword,
-          role: validRole
+          role: validRole,
+          status_verifikasi: validStatus
         }
       ])
-      .select('id, nama_lengkap, email, role, telegram_chat_id, username_telegram')
+      .select('id, nama_lengkap, email, role, status_verifikasi, telegram_chat_id, username_telegram')
       .single();
 
     if (insertError) {
