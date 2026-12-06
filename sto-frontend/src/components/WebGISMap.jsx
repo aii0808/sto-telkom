@@ -1021,6 +1021,10 @@ export default function WebGISMap({
     safeClearLayers(layerGroup);
     odpMarkersRef.current = {};
     taskMarkersRef.current = {};
+    const popupPanOptions = {
+      autoPanPaddingTopLeft: [16, 76],
+      autoPanPaddingBottomRight: [56, 60]
+    };
 
     // 1. PENANDA KANTOR PUSAT STO TELKOM PAYAKUMBUH (Diferensiasi Merah-Putih & Icon Gedung/Tower)
     const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
@@ -1074,7 +1078,7 @@ export default function WebGISMap({
             Pusat Sentral Jaringan & Distribusi Logistik Telkom Akses Payakumbuh
           </div>
         </div>
-      `);
+      `, popupPanOptions);
     safeAddLayer(layerGroup, stoMarker);
 
     // 2. PENANDA TITIK-TITIK ODP (DENGAN DUKUNGAN LEAFLET MARKERCLUSTER)
@@ -1228,7 +1232,7 @@ export default function WebGISMap({
                 ${pimpinanActions}
               </div>
             </div>
-          `);
+          `, popupPanOptions);
 
         odpMarker.on('click', () => {
           onSelectOdpRef.current?.(point.id);
@@ -1311,7 +1315,7 @@ export default function WebGISMap({
                 </div>
               </div>
             </div>
-          `);
+          `, popupPanOptions);
 
         taskMarker.on('click', () => {
           onSelectTugasRef.current?.(task.id);
@@ -1375,7 +1379,7 @@ export default function WebGISMap({
                 </div>
               </div>
             </div>
-          `);
+          `, popupPanOptions);
 
         safeAddLayer(layerGroup, techMarker);
       });
@@ -1655,8 +1659,10 @@ export default function WebGISMap({
         )}
 
         {/* Top Floating Control Bar (Bebas tabrakan dengan zoom, rapi & scrollable horizontal jika resolusi sempit) */}
-        <div className="flex absolute top-3 left-3 right-14 z-30 items-center overflow-x-auto no-scrollbar pointer-events-auto">
-          {renderToolbarControls()}
+        <div className="flex absolute top-3 left-3 right-14 z-20 items-center pointer-events-none">
+          <div className="max-w-full overflow-x-auto no-scrollbar pointer-events-auto">
+            {renderToolbarControls()}
+          </div>
         </div>
 
         {/* Dropdown Pemilihan Layer Peta Satelit / Street (Floating tanpa terpotong overflow) */}
@@ -1709,7 +1715,7 @@ export default function WebGISMap({
         )}
 
         {/* Kontrol Kanan Atas: Tombol Fullscreen Icon-Only di Pojok Kanan Atas Bebas Tabrakan */}
-        <div className="absolute top-3 right-3 z-30">
+        <div className="absolute top-3 right-3 z-20">
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -1865,18 +1871,16 @@ export default function WebGISMap({
       )}
 
       {/* Floating Bottom Control Bar: Layer Cluster, ODP & Tiket (Dipindah ke bawah agar peta lega dan fokus) */}
-      <div className={`absolute bottom-3 left-3 z-30 flex items-center p-1 rounded-2xl border shadow-2xl backdrop-blur-md transition-all pointer-events-auto ${
+      <div className={`absolute bottom-3 left-3 z-20 flex items-center p-1 rounded-2xl border shadow-2xl backdrop-blur-md transition-all pointer-events-auto ${
         isDark ? 'bg-slate-900/90 border-slate-700/80 text-white' : 'bg-white/95 border-slate-200 text-slate-800'
       }`}>
         {/* Toggle Cluster */}
         <button
           type="button"
           onClick={() => {
-            setIsClusterMode(prev => {
-              const next = !prev;
-              showToast(next ? '🎯 Mode Cluster Aktif' : '📍 Mode Titik Individual Aktif', 'info');
-              return next;
-            });
+            const next = !isClusterMode;
+            setIsClusterMode(next);
+            showToast(next ? '🎯 Mode Cluster Aktif' : '📍 Mode Titik Individual Aktif', 'info');
           }}
           className={`h-7 px-3 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
             isClusterMode

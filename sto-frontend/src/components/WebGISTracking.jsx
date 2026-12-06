@@ -69,26 +69,37 @@ export default function WebGISTracking({
 
   // Statistik Geospasial ODP & Okupansi Port Realtime Dari Tabel WebGIS
   const totalOdp = odp.length || 0;
-  const odpTersedia = odp.filter(
-    (o) => o.status === 'Tersedia' || (!o.status && (Number(o.kapasitas_port || 8) - Number(o.port_terpakai || 0) > 0))
-  ).length;
-  const odpPenuh = odp.filter(
-    (o) => o.status === 'Penuh' || (Number(o.kapasitas_port || 8) - Number(o.port_terpakai || 0) <= 0)
-  ).length;
-  const odpMaint = odp.filter(
-    (o) => o.status === 'Maintenance' || o.status === 'Optimasi' || Number(o.redaman_dbm) <= -24
-  ).length;
+  let odpTersedia = 0;
+  let odpHampirPenuh = 0;
+  let odpPenuh = 0;
+  let odpMaint = 0;
+
+  odp.forEach((o) => {
+    const cap = Number(o.kapasitas_port || 8);
+    const used = Number(o.port_terpakai || 0);
+    if (o.status === 'Maintenance' || o.status === 'Optimasi' || Number(o.redaman_dbm) <= -24) {
+      odpMaint += 1;
+    } else if (o.status === 'Penuh' || (cap - used <= 0)) {
+      odpPenuh += 1;
+    } else if (o.status === 'Hampir Penuh') {
+      odpHampirPenuh += 1;
+    } else {
+      odpTersedia += 1;
+    }
+  });
   const calcTotalOdp = totalOdp > 0 ? totalOdp : 1;
 
   const odpRadius = 38;
   const odpCircumference = 2 * Math.PI * odpRadius;
   const tersediaStroke = (odpTersedia / calcTotalOdp) * odpCircumference;
+  const hampirPenuhStroke = (odpHampirPenuh / calcTotalOdp) * odpCircumference;
   const penuhStroke = (odpPenuh / calcTotalOdp) * odpCircumference;
   const maintStroke = (odpMaint / calcTotalOdp) * odpCircumference;
 
   const tersediaPercent = totalOdp > 0 ? Math.round((odpTersedia / totalOdp) * 100) : 0;
+  const hampirPenuhPercent = totalOdp > 0 ? Math.round((odpHampirPenuh / totalOdp) * 100) : 0;
   const penuhPercent = totalOdp > 0 ? Math.round((odpPenuh / totalOdp) * 100) : 0;
-  const maintPercent = totalOdp > 0 ? Math.max(0, 100 - tersediaPercent - penuhPercent) : 0;
+  const maintPercent = totalOdp > 0 && odpMaint > 0 ? Math.round((odpMaint / totalOdp) * 100) : 0;
 
   const totalPorts = odp.reduce((acc, curr) => acc + (Number(curr.kapasitas_port) || 8), 0);
   const usedPorts = odp.reduce((acc, curr) => acc + (Number(curr.port_terpakai) || 0), 0);
@@ -118,8 +129,9 @@ export default function WebGISTracking({
               <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
                 <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke={isDark ? '#1e293b' : '#f1f5f9'} strokeWidth="12" />
                 <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#10b981" strokeWidth="12" strokeDasharray={`${tersediaStroke} ${odpCircumference}`} strokeDashoffset="0" className="transition-all duration-700" />
-                <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#f43f5e" strokeWidth="12" strokeDasharray={`${penuhStroke} ${odpCircumference}`} strokeDashoffset={`-${tersediaStroke}`} className="transition-all duration-700" />
-                <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#f59e0b" strokeWidth="12" strokeDasharray={`${maintStroke} ${odpCircumference}`} strokeDashoffset={`-${tersediaStroke + penuhStroke}`} className="transition-all duration-700" />
+                <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#f97316" strokeWidth="12" strokeDasharray={`${hampirPenuhStroke} ${odpCircumference}`} strokeDashoffset={`-${tersediaStroke}`} className="transition-all duration-700" />
+                <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#f43f5e" strokeWidth="12" strokeDasharray={`${penuhStroke} ${odpCircumference}`} strokeDashoffset={`-${tersediaStroke + hampirPenuhStroke}`} className="transition-all duration-700" />
+                <circle cx="50" cy="50" r={odpRadius} fill="transparent" stroke="#f59e0b" strokeWidth="12" strokeDasharray={`${maintStroke} ${odpCircumference}`} strokeDashoffset={`-${tersediaStroke + hampirPenuhStroke + penuhStroke}`} className="transition-all duration-700" />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
                 <span className="text-sm font-black text-white font-mono leading-none">{totalIdlePorts}</span>
@@ -134,6 +146,13 @@ export default function WebGISTracking({
                   <span>Tersedia:</span>
                 </span>
                 <strong className="font-mono text-emerald-400">{odpTersedia} ({tersediaPercent}%)</strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-slate-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
+                  <span>Hampir Penuh:</span>
+                </span>
+                <strong className="font-mono text-orange-400">{odpHampirPenuh} ({hampirPenuhPercent}%)</strong>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-slate-300">

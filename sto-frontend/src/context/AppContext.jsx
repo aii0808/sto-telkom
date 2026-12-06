@@ -194,6 +194,10 @@ const readSessionUser = () => {
 
 export function AppProvider({ children }) {
   const stoChannelRef = useRef(null);
+  const tabInstanceIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const fetchSeqRef = useRef(0);
+  const lastTugasMutationAtRef = useRef(0);
+  const lastPermohonanMutationAtRef = useRef(0);
 
   // Helper pengiriman sinyal broadcast peer-to-peer WebSocket via Supabase Realtime
   const broadcastLiveSignal = useCallback((event, payload) => {
@@ -465,6 +469,9 @@ export function AppProvider({ children }) {
 
     if (!isSilent) setSyncStatus('syncing');
 
+    const fetchSeq = ++fetchSeqRef.current;
+    const fetchStartedAt = Date.now();
+
     try {
       const [
         resUsers,
@@ -479,6 +486,13 @@ export function AppProvider({ children }) {
         supabase.from('detail_permohonan').select('*')
       ]);
 
+      if (fetchSeq !== fetchSeqRef.current) {
+        return; // Hindari menimpa data jika siklus fetch lebih baru sudah dimulai
+      }
+
+      const canApplyFetchedTugas = lastTugasMutationAtRef.current <= fetchStartedAt;
+      const canApplyFetchedPermohonan = lastPermohonanMutationAtRef.current <= fetchStartedAt;
+
       if (Array.isArray(resUsers.data) && resUsers.data.length > 0) {
         setUsers((prev) => {
           // Prioritaskan data Supabase (by ID), lalu pertahankan hanya user lokal non-seed yang tidak bentrok ID/email
@@ -488,7 +502,7 @@ export function AppProvider({ children }) {
         });
       }
 
-      if (Array.isArray(resBarang.data)) {
+      if (Array.isArray(resBarang.data) && canApplyFetchedPermohonan) {
         // Otomatis gabungkan/deduplikasi jika ada data historis yang double di database gudang
         const deduplicatedMap = new Map();
         resBarang.data.forEach(item => {
@@ -519,8 +533,8 @@ export function AppProvider({ children }) {
         }
       }
 
-      // Sinkronisasi data tugas: Supabase Cloud adalah Single Source of Truth
-      if (Array.isArray(resTugas.data)) {
+      // Sinkronisasi data tugas: Supabase Cloud adalah Single Source of Truth (abaikan jika sudah ada mutasi lokal/broadcast yang lebih baru)
+      if (Array.isArray(resTugas.data) && canApplyFetchedTugas) {
         if (resTugas.data.length === 0) {
           // Database kosong: bersihkan state & localStorage agar tidak menampilkan tiket hantu / mock statis
           setTugas([]);
@@ -613,7 +627,7 @@ export function AppProvider({ children }) {
       }
 
       // Sinkronisasi permohonan material (dukung kolom true-batch tugas_ids & fallback data lama)
-      if (Array.isArray(resPermohonan.data)) {
+      if (Array.isArray(resPermohonan.data) && canApplyFetchedPermohonan) {
         const mappedPermohonan = resPermohonan.data.map(normalizePermohonan);
         setPermohonan((prev) => {
           if (prev && prev.length === mappedPermohonan.length) {
@@ -639,7 +653,7 @@ export function AppProvider({ children }) {
       }
 
       // Sinkronisasi detail permohonan
-      if (Array.isArray(resDetail.data)) {
+      if (Array.isArray(resDetail.data) && canApplyFetchedPermohonan) {
         setDetailPermohonan(resDetail.data);
         if (resDetail.data.length === 0) {
           try {
@@ -652,6 +666,9 @@ export function AppProvider({ children }) {
       // 7. Ambil data titik ODP Jaringan Fiber Optic
       try {
         const { data: resOdpData, error: odpErr } = await supabase.from('odp').select('*').order('id', { ascending: true });
+        if (fetchSeq !== fetchSeqRef.current) {
+          return;
+        }
         if (!odpErr && Array.isArray(resOdpData)) {
           const mapped = resOdpData.map(o => ({
             ...o,
@@ -735,6 +752,7 @@ export function AppProvider({ children }) {
       // A. Supabase Realtime WebSocket Broadcast: Milidetik Sinyal Antar Perangkat ⚡
       .on('broadcast', { event: 'tugas_baru' }, ({ payload }) => {
         if (payload && payload.id) {
+          lastTugasMutationAtRef.current = Date.now();
           setTugas((prev) => [payload, ...prev.filter(t => t.id !== payload.id)]);
           const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi') {
@@ -744,6 +762,7 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'tugas_diklaim' }, ({ payload }) => {
         if (payload && payload.tugas_id) {
+          lastTugasMutationAtRef.current = Date.now();
           setTugas((prev) => prev.map(t => Number(t.id) === Number(payload.tugas_id) ? {
             ...t,
             teknisi_id: payload.teknisi_id,
@@ -757,8 +776,43 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'permohonan_baru' }, ({ payload }) => {
         if (payload && payload.id) {
+          lastPermohonanMutationAtRef.current = Date.now();
           const normalized = normalizePermohonan(payload);
           setPermohonan((prev) => [normalized, ...prev.filter(p => Number(p.id) !== Number(normalized.id))]);
+
+          const rawDetails = Array.isArray(payload.details) && payload.details.length > 0
+            ? payload.details
+            : (Array.isArray(payload.items) ? payload.items : []);
+          if (rawDetails.length > 0) {
+            const incomingDetails = rawDetails
+              .filter(item => item && (item.barang_id || item.id))
+              .map((item, idx) => ({
+                id: item.id || (Date.now() + idx),
+                permohonan_id: Number(payload.id),
+                barang_id: Number(item.barang_id),
+                jumlah_minta: Number(item.jumlah_minta) || 1
+              }))
+              .filter(d => !Number.isNaN(d.barang_id) && d.barang_id > 0);
+            if (incomingDetails.length > 0) {
+              setDetailPermohonan((prev) => [
+                ...incomingDetails,
+                ...prev.filter(d => Number(d.permohonan_id) !== Number(payload.id))
+              ]);
+            }
+          }
+
+          const linkedTaskIds = normalized.tugas_ids?.length > 0
+            ? normalized.tugas_ids
+            : (normalized.tugas_id ? [Number(normalized.tugas_id)] : []);
+          if (linkedTaskIds.length > 0) {
+            lastTugasMutationAtRef.current = Date.now();
+            setTugas((prev) => prev.map(t => linkedTaskIds.includes(Number(t.id)) ? {
+              ...t,
+              status: (!t.status || t.status === 'menunggu' || t.status === 'Open') ? 'Progress' : t.status,
+              ...((!t.teknisi_id || Number(t.teknisi_id) === 99 || Number(t.teknisi_id) === 0) && payload.teknisi_id ? { teknisi_id: payload.teknisi_id } : {})
+            } : t));
+          }
+
           const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'pimpinan') {
             const tiketText = normalized.tugas_ids.length > 1
@@ -770,6 +824,7 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'permohonan_approved' }, ({ payload }) => {
         if (payload && payload.id) {
+          lastPermohonanMutationAtRef.current = Date.now();
           setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? { ...p, status: 'Approved' } : p));
           const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'gudang') {
@@ -781,6 +836,7 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'permohonan_rejected' }, ({ payload }) => {
         if (payload && payload.id) {
+          lastPermohonanMutationAtRef.current = Date.now();
           setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? {
             ...p,
             status: 'Rejected',
@@ -835,15 +891,72 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'material_released' }, ({ payload }) => {
         if (payload && payload.id) {
-          setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? { ...p, status: 'Released' } : p));
+          lastPermohonanMutationAtRef.current = Date.now();
+          lastTugasMutationAtRef.current = Date.now();
+          setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? normalizePermohonan({
+            ...p,
+            status: 'Released',
+            ...(payload.waktu_rilis ? { waktu_rilis: payload.waktu_rilis } : {}),
+            ...(payload.sn_allocations ? { sn_allocations: payload.sn_allocations } : {})
+          }) : p));
+
+          if (payload.sender_id !== tabInstanceIdRef.current && Array.isArray(payload.released_items) && payload.released_items.length > 0) {
+            setBarang((prev) => prev.map(b => {
+              const matched = payload.released_items.find(item => Number(item.barang_id) === Number(b.id));
+              if (matched) {
+                return { ...b, stok: Math.max(0, Number(b.stok) - Number(matched.jumlah_minta)) };
+              }
+              return b;
+            }));
+          }
+
+          const releasedTaskIds = Array.isArray(payload.tugas_ids) && payload.tugas_ids.length > 0
+            ? payload.tugas_ids.map(Number)
+            : (payload.tugas_id ? [Number(payload.tugas_id)] : []);
+          if (releasedTaskIds.length > 0) {
+            setTugas((prev) => prev.map(t => {
+              if (releasedTaskIds.includes(Number(t.id))) {
+                const alloc = payload.sn_allocations?.[t.id];
+                const assignedSn = (typeof alloc === 'object' ? alloc?.sn : alloc) || payload.sn_ont || t.sn_ont;
+                const assignedModel = (typeof alloc === 'object' ? alloc?.model : null) || t.assigned_model_ont;
+                return {
+                  ...t,
+                  material_status: 'Dalam Perjalanan',
+                  status_detail: 'Material Siap Dibawa (Alokasi ONT Gudang)',
+                  ...(assignedSn ? { sn_ont: assignedSn, assigned_sn_ont: assignedSn } : {}),
+                  ...(assignedModel ? { assigned_model_ont: assignedModel } : {})
+                };
+              }
+              return t;
+            }));
+          }
+
           const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi') {
             showToast(`📦 Material telah diserahkan Gudang! Status: Dalam Perjalanan menuju lokasi.`, 'success');
           }
         }
       })
+      .on('broadcast', { event: 'teknisi_checkin' }, ({ payload }) => {
+        if (payload && payload.tugas_id) {
+          lastTugasMutationAtRef.current = Date.now();
+          setTugas((prev) => prev.map(t => Number(t.id) === Number(payload.tugas_id) ? {
+            ...t,
+            status: 'In-Progress',
+            checkin: { lat: payload.lat, lng: payload.lng, time: payload.waktu, verified: true }
+          } : t));
+          const curUser = currentUserRef.current || readSessionUser();
+          if (curUser?.role === 'pimpinan') {
+            showToast(`📍 ${payload.teknisi_nama || 'Teknisi'} telah Check-In di lokasi Tiket #${payload.tugas_id}!`, 'info');
+          }
+        }
+      })
       .on('broadcast', { event: 'tugas_selesai' }, ({ payload }) => {
         if (payload && payload.tugas_id) {
+          lastTugasMutationAtRef.current = Date.now();
+          if (payload.odp_updated && payload.odp_updated.id) {
+            setOdp((prev) => prev.map(o => Number(o.id) === Number(payload.odp_updated.id) ? payload.odp_updated : o));
+          }
           setTugas((prev) => prev.map(t => Number(t.id) === Number(payload.tugas_id) ? {
             ...t,
             status: 'Done',
@@ -866,6 +979,8 @@ export function AppProvider({ children }) {
       })
       .on('broadcast', { event: 'tugas_dihapus' }, ({ payload }) => {
         if (payload && payload.tugas_id) {
+          lastTugasMutationAtRef.current = Date.now();
+          lastPermohonanMutationAtRef.current = Date.now();
           const delId = Number(payload.tugas_id);
           setTugas((prev) => prev.filter(t => Number(t.id) !== delId));
           setPermohonan((prev) => prev.filter(p => Number(p.tugas_id) !== delId));
@@ -1033,6 +1148,7 @@ export function AppProvider({ children }) {
     };
 
     const finalizeCreatedTask = (savedTask, { dispatchFrontendTelegram = false } = {}) => {
+      lastTugasMutationAtRef.current = Date.now();
       // Update state React lokal seketika & persistensikan ke localStorage
       setTugas(prev => {
         const updated = [savedTask, ...prev.filter(t => Number(t.id) !== Number(newId) && Number(t.id) !== Number(savedTask.id))];
@@ -1201,6 +1317,7 @@ export function AppProvider({ children }) {
     const techName = currentUser?.nama_lengkap || 'Teknisi Lapangan';
 
     if (backendHandled) {
+      lastTugasMutationAtRef.current = Date.now();
       // Backend sudah menyimpan ke Supabase dan mengirim 1x notifikasi Telegram: update state lokal lalu return!
       setTugas(prev => prev.map(t => {
         if (Number(t.id) === parsedTugasId) {
@@ -1240,6 +1357,7 @@ export function AppProvider({ children }) {
       }
     }
 
+    lastTugasMutationAtRef.current = Date.now();
     setTugas(prev => prev.map(t => {
       if (Number(t.id) === parsedTugasId) {
         return {
@@ -1346,6 +1464,8 @@ export function AppProvider({ children }) {
     }));
 
     const commitRequestState = (realPId, createdRow, committedDetails, { dispatchTelegram = false } = {}) => {
+      lastPermohonanMutationAtRef.current = Date.now();
+      lastTugasMutationAtRef.current = Date.now();
       setPermohonan(prev => [
         createdRow,
         ...prev.filter(p => Number(p.id) !== Number(tempPermohonanId) && Number(p.id) !== Number(realPId))
@@ -1381,7 +1501,8 @@ export function AppProvider({ children }) {
         status: createdRow?.status || 'Pending',
         teknisi_id: activeTechId,
         teknisi_nama: currentUser?.nama_lengkap || 'Teknisi Lapangan',
-        items
+        items,
+        details: nextDetails
       });
 
       if (dispatchTelegram) {
@@ -1576,6 +1697,7 @@ export function AppProvider({ children }) {
     const target = permohonan.find(p => Number(p.id) === parsedId);
 
     const commitApproveState = (srvPerm = null) => {
+      lastPermohonanMutationAtRef.current = Date.now();
       setPermohonan(prev => prev.map(p => {
         if (Number(p.id) === parsedId) {
           return srvPerm
@@ -1588,6 +1710,7 @@ export function AppProvider({ children }) {
       broadcastLiveSignal('permohonan_approved', {
         id: parsedId,
         tugas_id: target?.tugas_id,
+        tugas_ids: target?.tugas_ids,
         teknisi_id: target?.teknisi_id
       });
 
@@ -1637,6 +1760,7 @@ export function AppProvider({ children }) {
     const targetPermohonan = permohonan.find(p => Number(p.id) === parsedId);
 
     const commitRejectState = (srvPerm = null) => {
+      lastPermohonanMutationAtRef.current = Date.now();
       const finalReason = srvPerm?.catatan_pimpinan ?? reason;
       setPermohonan(prev => prev.map(p => {
         if (Number(p.id) === parsedId) {
@@ -1760,6 +1884,8 @@ export function AppProvider({ children }) {
       : (sn && typeof sn === 'object' ? Object.values(sn)[0]?.sn : null)) || defaultSn || null;
 
     const commitReleaseState = (srvPerm = null) => {
+      lastPermohonanMutationAtRef.current = Date.now();
+      lastTugasMutationAtRef.current = Date.now();
       setBarang(prev => prev.map(b => {
         const matched = itemsToRelease.find(item => Number(item.barang_id) === Number(b.id));
         if (matched) {
@@ -1841,6 +1967,17 @@ export function AppProvider({ children }) {
         localStorage.setItem('sto_ont_serials', JSON.stringify(storedOnts));
       } catch {}
 
+      broadcastLiveSignal('material_released', {
+        sender_id: tabInstanceIdRef.current,
+        id: parsedId,
+        tugas_id: targetPermohonan?.tugas_id || targetTugasIds[0] || null,
+        tugas_ids: targetTugasIds,
+        released_items: itemsToRelease,
+        sn_ont: primarySnOnt,
+        sn_allocations: allocations,
+        waktu_rilis: formattedDate
+      });
+
       showToast(`Barang Permohonan #${parsedId} berhasil dirilis & stok gudang otomatis terpotong!`, "success");
       return srvPerm || true;
     };
@@ -1901,7 +2038,7 @@ export function AppProvider({ children }) {
     }
 
     return commitReleaseState(null);
-  }, [permohonan, detailPermohonan, barang, tugas, currentUser, showToast]);
+  }, [permohonan, detailPermohonan, barang, tugas, currentUser, broadcastLiveSignal, showToast]);
 
   // SOP 5: Teknisi menuju lokasi (Sistem melacak koordinat GPS)
   const updateGpsLocation = useCallback(() => {}, []);
@@ -2150,6 +2287,8 @@ export function AppProvider({ children }) {
       }
     } catch {}
 
+    lastTugasMutationAtRef.current = Date.now();
+
     if (srvOdpUpdated && srvOdpUpdated.id) {
       setOdp(prev => prev.map(o => Number(o.id) === Number(srvOdpUpdated.id) ? srvOdpUpdated : o));
     }
@@ -2186,7 +2325,8 @@ export function AppProvider({ children }) {
       redaman_dbm: persistedFields.redaman_dbm,
       port_odp: persistedFields.port_odp,
       catatan_selesai: persistedFields.catatan_selesai,
-      waktu_selesai: persistedFields.waktu_selesai
+      waktu_selesai: persistedFields.waktu_selesai,
+      odp_updated: srvOdpUpdated || null
     });
 
     // Update Saldo Sisa Material di Tangan Teknisi (Mobile Stock)
@@ -2491,6 +2631,7 @@ export function AppProvider({ children }) {
       }
     }
 
+    lastTugasMutationAtRef.current = Date.now();
     setTugas(prev => prev.map(t => Number(t.id) === parsedId ? { ...t, ...updatedFields, ...(serverTugas || {}) } : t));
     showToast(`Tiket #${parsedId} berhasil diperbarui!`, "success");
   }, [showToast]);
@@ -2525,6 +2666,8 @@ export function AppProvider({ children }) {
       }
     }
 
+    lastTugasMutationAtRef.current = Date.now();
+    lastPermohonanMutationAtRef.current = Date.now();
     setTugas(prev => prev.filter(t => Number(t.id) !== parsedId));
     setPermohonan(prev => prev.filter(p => Number(p.tugas_id) !== parsedId));
 
@@ -2571,8 +2714,10 @@ export function AppProvider({ children }) {
       }
     }
 
+    lastTugasMutationAtRef.current = Date.now();
     setTugas(prev => prev.map(t => Number(t.id) === parsedId ? {
       ...t,
+      status: 'In-Progress',
       checkin: { lat, lng, time: waktu, verified: true }
     } : t));
 
@@ -2658,6 +2803,7 @@ export function AppProvider({ children }) {
       }));
     }
 
+    lastTugasMutationAtRef.current = Date.now();
     setTugas(prev => prev.map(t => Number(t.id) === parsedId ? {
       ...t,
       status: 'Done',
@@ -2675,6 +2821,20 @@ export function AppProvider({ children }) {
       closed_at: new Date().toISOString()
     } : t));
 
+    broadcastLiveSignal('tugas_selesai', {
+      tugas_id: parsedId,
+      status: 'Done',
+      sn_ont: srvTugas?.sn_ont || closingData.sn_ont || null,
+      foto_bukti: srvTugas?.foto_bukti || proof,
+      foto_sn: srvTugas?.foto_sn || null,
+      foto_opm: srvTugas?.foto_opm || null,
+      foto_rumah: srvTugas?.foto_rumah || null,
+      foto_sisa: srvTugas?.foto_sisa ?? null,
+      redaman_dbm: (srvTugas?.redaman_dbm !== null && srvTugas?.redaman_dbm !== undefined) ? String(srvTugas.redaman_dbm) : (closingData.redaman_dbm || null),
+      waktu_selesai: srvTugas?.waktu_selesai || null,
+      odp_updated: srvOdpUpdated || null
+    });
+
     try {
       const doneList = JSON.parse(localStorage.getItem('sto_done_tasks') || '[]');
       if (!doneList.includes(parsedId)) {
@@ -2684,7 +2844,7 @@ export function AppProvider({ children }) {
     } catch {}
 
     showToast(`🔥 Tiket #${parsedId} Resmi Ditutup (Selesai)! Port ODP bertambah & WebGIS telah diperbarui!`, 'success');
-  }, [tugas, showToast]);
+  }, [tugas, broadcastLiveSignal, showToast]);
 
   // CRUD WebGIS ODP (Optical Distribution Point)
   const addOdp = useCallback(async (odpData) => {

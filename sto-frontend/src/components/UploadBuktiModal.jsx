@@ -35,21 +35,56 @@ import {
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
 import { compressImage, formatFileSize } from '../utils/imageCompressor';
+import { parseTaskDetails } from '../utils/taskFormatter';
+
+const extractCustomerName = (t) => {
+  if (!t) return 'Pelanggan Telkom';
+  const rawLoc = String(t.lokasi || '');
+  const pelMatch = rawLoc.match(/Pelanggan\s*:\s*([^|•\n)]+)/i);
+  if (pelMatch && pelMatch[1]?.trim()) {
+    return pelMatch[1].trim();
+  }
+  const parsed = parseTaskDetails(t);
+  if (parsed?.name && !/^(jl\.?|jalan)\b/i.test(parsed.name)) {
+    return parsed.name;
+  }
+  const fallbackName = String(t.pelanggan_nama || '').trim();
+  if (fallbackName && !/^(jl\.?|jalan)\b/i.test(fallbackName)) {
+    return fallbackName;
+  }
+  return parsed?.name || 'Pelanggan Telkom';
+};
+
+const buildDefaultClosingNote = (dbmValue) => {
+  const cleanDbm = String(dbmValue ?? '-18.5').trim() || '-18.5';
+  return `Pemasangan instalasi selesai. Redaman optimal (${cleanDbm} dBm), lampu PON modem hijau solid, internet aktif.`;
+};
+
+const isDefaultClosingNote = (noteText) =>
+  /^Pemasangan instalasi selesai\. Redaman optimal \([^)]*\), lampu PON modem hijau solid, internet aktif\.$/.test(
+    String(noteText || '').trim()
+  );
 
 export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   const { isDark } = useTheme();
-  const { tugas, permohonan, detailPermohonan, barang, finishTugas, showToast } = useApp();
+  const { tugas, permohonan, detailPermohonan, barang, odp = [], finishTugas, showToast } = useApp();
 
   // Cari data tugas target berdasarkan ID
   const task = tugas.find((t) => Number(t.id) === Number(tugasId));
 
   // 1. STATE FORM DATA TEKNIS & PERANGKAT (STANDAR INDIHOME)
   const [odpId, setOdpId] = useState(task?.odp_id || 'ODP-PYK-FA/014');
+  const matchedOdp = odp.find(
+    (o) =>
+      Number(o.id) === Number(odpId) ||
+      String(o.kode_odp || '').toUpperCase().trim() === String(odpId || '').toUpperCase().trim()
+  );
+  const displayOdpKode = matchedOdp?.kode_odp || task?.odp_kode || odpId || '-';
   const [portOdp, setPortOdp] = useState(task?.port_odp || '03');
   const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || '-18.5');
   const [snOnt, setSnOnt] = useState(task?.assigned_sn_ont || task?.sn_ont || 'ZTEGC8B90201');
-  const [pelangganNama, setPelangganNama] = useState(task?.pelanggan_nama || 'Pelanggan Telkom');
-  const [catatan, setCatatan] = useState('Pemasangan instalasi selesai. Redaman optimal (-18.5 dBm), lampu PON modem hijau solid, internet aktif.');
+  const [pelangganNama, setPelangganNama] = useState(() => extractCustomerName(task));
+  const [catatan, setCatatan] = useState(() => buildDefaultClosingNote(task?.redaman_dbm || '-18.5'));
 
   // 3 DOKUMENTASI FOTO WAJIB (HASIL KAMERA / UPLOAD TEKNISI, BEBAS FOTO DUMMY)
   const [fotoSn, setFotoSn] = useState(task?.foto_sn || '');
@@ -474,7 +509,11 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                       <input
                         type="text"
                         value={redamanDbm}
-                        onChange={(e) => setRedamanDbm(e.target.value)}
+                        onChange={(e) => {
+                          const nextDbm = e.target.value;
+                          setRedamanDbm(nextDbm);
+                          setCatatan((prev) => (isDefaultClosingNote(prev) ? buildDefaultClosingNote(nextDbm) : prev));
+                        }}
                         placeholder="-18.5"
                         className={`w-full p-2.5 pr-10 rounded-xl border font-mono text-xs font-bold outline-none ${
                           isRedamanValid ? 'text-emerald-400' : 'text-amber-400'
@@ -970,7 +1009,7 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                   <span>Dokumen BASTP Siap Diterbitkan</span>
                 </div>
                 <div>• Nomor BASTP: <strong>BASTP/TA-PYK/2026/{String(tugasId).padStart(4, '0')}</strong></div>
-                <div>• ODP / Port: <strong>{odpId} (Port {portOdp})</strong> | Redaman: <strong>{redamanDbm} dBm</strong></div>
+                <div>• ODP / Port: <strong>{displayOdpKode} (Port {portOdp})</strong> | Redaman: <strong>{redamanDbm} dBm</strong></div>
                 <div>• SN ONT Terpasang: <strong>{snOnt}</strong> (Status: Terpasang di Pelanggan)</div>
               </div>
 

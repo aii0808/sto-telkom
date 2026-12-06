@@ -77,11 +77,19 @@ exports.login = async (req, res) => {
   }
 
   const userStatusVerifikasi = user.status_verifikasi || 'Verified';
-  if (userStatusVerifikasi === 'Pending Approval') {
+  const normalizedVerif = String(userStatusVerifikasi).toLowerCase().trim();
+  if (normalizedVerif === 'pending approval') {
     return errorResponse(
       res,
       403,
       '⚠️ Akun Anda sedang menunggu persetujuan (approval) Pimpinan STO Telkom Akses Payakumbuh.'
+    );
+  }
+  if (normalizedVerif === 'rejected' || normalizedVerif === 'ditolak') {
+    return errorResponse(
+      res,
+      403,
+      '❌ Pengajuan akun Anda telah ditolak oleh Pimpinan STO Telkom Akses Payakumbuh.'
     );
   }
 

@@ -158,6 +158,9 @@ export default function AuditReportPage() {
   const completedCount = enrichedTasks.filter(t => ['done', 'selesai', 'closed'].includes(String(t.status || '').toLowerCase())).length;
   const inProgressCount = enrichedTasks.filter(t => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(t.status || '').toLowerCase())).length;
   const totalMaterialsUsed = enrichedTasks.reduce((acc, t) => acc + t.materialsUsed.length, 0);
+  const selectedTechnician = technicianFilter !== 'all'
+    ? users.find(u => String(u.id) === String(technicianFilter))
+    : null;
 
   return (
     <div className={`min-h-screen flex flex-col lg:flex-row ${isDark ? 'bg-[#0a0f1d] text-slate-100' : 'bg-slate-50 text-slate-800'} transition-colors duration-300`}>
@@ -439,15 +442,21 @@ export default function AuditReportPage() {
             </table>
           </div>
 
-          {/* Official Signatures Block (Pimpinan & Teknisi) */}
+          {/* Official Signatures Block (Koordinator/Teknisi & Pimpinan) */}
           <div className={`mt-12 pt-6 border-t ${isDark ? 'border-slate-800' : 'border-slate-200'} grid grid-cols-2 gap-8 text-center text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'} print-text-dark`}>
             <div>
-              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-700'} print-text-dark`}>Disiapkan Oleh (Teknisi Lapangan),</p>
+              <p className={`font-semibold ${isDark ? 'text-slate-300' : 'text-slate-700'} print-text-dark`}>
+                {selectedTechnician ? 'Disiapkan Oleh (Teknisi Lapangan),' : 'Disiapkan Oleh (Koordinator Operasi STO),'}
+              </p>
               <div className="h-20 flex items-center justify-center">
                 <span className={`${isDark ? 'text-slate-600' : 'text-slate-400'} italic text-[11px] print-text-dark`}>( Tanda Tangan Digital )</span>
               </div>
-              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>{currentUser?.nama_lengkap || 'Pimpinan STO'}</p>
-              <p className="text-[10px]">NIK: TA-2024-09881</p>
+              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>
+                {selectedTechnician ? selectedTechnician.nama_lengkap : 'Admin & Koordinator Lapangan'}
+              </p>
+              <p className="text-[10px]">
+                {selectedTechnician ? `NIK: TA-${String(selectedTechnician.id).padStart(2, '0')}9821` : 'Unit Fiber Ops STO Payakumbuh'}
+              </p>
             </div>
 
             <div>
@@ -455,7 +464,7 @@ export default function AuditReportPage() {
               <div className="h-20 flex items-center justify-center">
                 <span className={`${isDark ? 'text-slate-600' : 'text-slate-400'} italic text-[11px] print-text-dark`}>( Tanda Tangan & Cap Wilayah )</span>
               </div>
-              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>Robby Permana Putra</p>
+              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>{currentUser?.nama_lengkap || 'Pimpinan STO'}</p>
               <p className="text-[10px]">Manager STO Payakumbuh</p>
             </div>
           </div>

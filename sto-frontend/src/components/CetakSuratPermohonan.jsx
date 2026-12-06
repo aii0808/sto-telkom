@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, FileText, Clock, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
-import { parseTaskDetails } from '../utils/taskFormatter';
+import { parseTaskDetails, formatDateId } from '../utils/taskFormatter';
 
 export default function CetakSuratPermohonan({ initialRequestId = null }) {
   const { isDark } = useTheme();
@@ -179,7 +179,7 @@ export default function CetakSuratPermohonan({ initialRequestId = null }) {
                 )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 print-text-dark mt-0.5">
-                Tanggal: <strong>{activeRequest.waktu_request || new Date().toISOString().split('T')[0]}</strong>
+                Tanggal: <strong>{formatDateId(activeRequest.waktu_request || new Date().toISOString())}</strong>
               </div>
               <div className="inline-block mt-1 px-2 py-0.5 rounded text-[10px] font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-500">
                 Status: {activeRequest.status || 'Pending'}

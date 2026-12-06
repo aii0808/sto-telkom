@@ -168,8 +168,14 @@ export default function Login({ onTriggerSplash }) {
       }
 
       // Validasi Status Otorisasi / Approval Pegawai Baru
-      if (loggedInUser.status_verifikasi === 'Pending Approval') {
+      const verifStatus = String(loggedInUser.status_verifikasi || '').toLowerCase().trim();
+      if (verifStatus === 'pending approval') {
         setError('⚠️ Akun Anda sedang menunggu persetujuan (approval) Pimpinan STO Telkom Akses Payakumbuh. Hubungi Pimpinan untuk mengaktifkan akun Anda.');
+        setLoading(false);
+        return;
+      }
+      if (verifStatus === 'rejected' || verifStatus === 'ditolak') {
+        setError('❌ Pengajuan akun Anda telah ditolak oleh Pimpinan STO Telkom Akses Payakumbuh. Hubungi Pimpinan untuk informasi lebih lanjut.');
         setLoading(false);
         return;
       }
