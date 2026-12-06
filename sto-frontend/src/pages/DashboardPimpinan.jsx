@@ -200,20 +200,22 @@ function DashboardPimpinan() {
     barang = [],
     users = [],
     odp = [],
+    currentUser,
     sidebarCollapsed
   } = useApp();
 
-  // Proteksi sesi pimpinan
+  // Proteksi sesi pimpinan (hanya dari currentUser / sessionStorage['sto_active_user'])
   useEffect(() => {
     try {
-      const user = JSON.parse(localStorage.getItem('user'));
+      const raw = sessionStorage.getItem('sto_active_user');
+      const user = currentUser || (raw ? JSON.parse(raw) : null);
       if (!user || user?.role !== 'pimpinan') {
-        navigate('/');
+        navigate('/login', { replace: true });
       }
     } catch {
-      navigate('/');
+      navigate('/login', { replace: true });
     }
-  }, [navigate]);
+  }, [currentUser, navigate]);
 
   // Daftar teknisi lapangan asli (terdeduplikasi by ID agar tidak pernah muncul key ganda)
   const fieldTechnicians = useMemo(() => {
@@ -238,7 +240,7 @@ function DashboardPimpinan() {
 
   // Helper normalisasi status tiket
   const isDoneTask = useCallback((status) => ['done', 'selesai', 'closed'].includes(String(status || '').toLowerCase()), []);
-  const isProgressTask = useCallback((status) => ['progress', 'in_progress', 'assigned', 'pengerjaan'].includes(String(status || '').toLowerCase()), []);
+  const isProgressTask = useCallback((status) => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(status || '').toLowerCase()), []);
 
   // =========================================================================
   // SECTION 1: EXECUTIVE KPI STRIP METRICS

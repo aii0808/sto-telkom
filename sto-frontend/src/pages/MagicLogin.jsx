@@ -98,9 +98,9 @@ export default function MagicLogin() {
 
         setStatusText('Sesi teknisi terverifikasi! Mengaktifkan portal...');
 
-        // Simpan sesi login lokal
-        localStorage.setItem('user', JSON.stringify(resolvedUser));
-        localStorage.setItem('sto_currentUser', JSON.stringify(resolvedUser));
+        // Simpan sesi login per-tab di sessionStorage
+        sessionStorage.setItem('sto_active_user', JSON.stringify(resolvedUser));
+        sessionStorage.setItem('sto_splash_seen', 'true');
         setCurrentUser(resolvedUser);
 
         // Klaim tugas otomatis jika ada tiket terkait

@@ -329,7 +329,7 @@ export default function WebGISMap({
 
   const isPimpinan = currentUser?.role === 'pimpinan' || (() => {
     try {
-      const u = JSON.parse(localStorage.getItem('user'));
+      const u = JSON.parse(sessionStorage.getItem('sto_active_user') || 'null');
       return u?.role === 'pimpinan';
     } catch {
       return false;

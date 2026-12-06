@@ -142,9 +142,17 @@ export default function DashboardTeknisi() {
     }
   };
 
-  // Sesi akun teknisi aktif
-  const user = currentUser || (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || 'null') : null) || { id: 2, nama_lengkap: 'Ahmad Fadli', role: 'teknisi' };
-  const currentTechId = Number(user?.id || 2);
+  // Sesi akun teknisi aktif (hanya dari currentUser / sessionStorage['sto_active_user'])
+  const sessionUser = (() => {
+    try {
+      const s = sessionStorage.getItem('sto_active_user');
+      return s ? JSON.parse(s) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const user = currentUser || sessionUser;
+  const currentTechId = Number(user?.id || 0);
 
   const [activeMenu, setActiveMenu] = useState(() => {
     try {
@@ -299,9 +307,9 @@ export default function DashboardTeknisi() {
   // Proteksi hak akses sesi teknisi
   useEffect(() => {
     if (!user || user?.role !== 'teknisi') {
-      navigate('/');
+      navigate('/login', { replace: true });
     }
-  }, [navigate]);
+  }, [navigate, user]);
 
 
 

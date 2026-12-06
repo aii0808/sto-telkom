@@ -174,16 +174,12 @@ export default function Login({ onTriggerSplash }) {
         return;
       }
 
-      // 4. Save Session & Auto Route by Database Role
+      // 4. Save Session & Auto Route by Database Role (per-tab via sessionStorage)
       sessionStorage.setItem('sto_active_user', JSON.stringify(loggedInUser));
       sessionStorage.setItem('sto_splash_seen', 'true');
-      localStorage.setItem('user', JSON.stringify(loggedInUser));
       setCurrentUser(loggedInUser);
 
-      // Bersihkan tab historis sesi lama agar saat pertama login SELALU membuka Dashboard utama
-      localStorage.removeItem('sto_active_tab_pimpinan');
-      localStorage.removeItem('sto_active_tab_teknisi');
-      localStorage.removeItem('sto_active_tab_gudang');
+      // Bersihkan tab historis sesi tab ini agar saat pertama login SELALU membuka Dashboard utama
       sessionStorage.removeItem('sto_active_tab_pimpinan');
       sessionStorage.removeItem('sto_active_tab_teknisi');
       sessionStorage.removeItem('sto_active_tab_gudang');

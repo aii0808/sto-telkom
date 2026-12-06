@@ -21,29 +21,42 @@ exports.getLaporan = async (req, res) => {
     return errorResponse(res, 500, 'Gagal mengambil data laporan', errTugas.message);
   }
 
-  // Untuk tiap tugas, ambil juga rincian material yang terpakai
-  const laporanLengkap = await Promise.all(
-    (tugasList || []).map(async (tugas) => {
-      const { data: permohonan } = await supabase
-        .from('permohonan')
-        .select(`
-          id,
-          status,
-          waktu_request,
-          detail_permohonan (
-            jumlah_minta,
-            barang:barang_id ( nama_barang, satuan )
-          )
-        `)
-        .eq('tugas_id', tugas.id)
-        .eq('status', 'Approved');
+  // Ambil seluruh permohonan yang sudah dirilis gudang sekali saja (mendukung single tugas_id & batch tugas_ids)
+  const { data: releasedPermohonan, error: errPermohonan } = await supabase
+    .from('permohonan')
+    .select(`
+      id,
+      tugas_id,
+      tugas_ids,
+      status,
+      waktu_request,
+      detail_permohonan (
+        jumlah_minta,
+        barang:barang_id ( nama_barang, satuan )
+      )
+    `)
+    .eq('status', 'Released');
 
-      return {
-        ...tugas,
-        material_terpakai: permohonan || [],
-      };
-    })
-  );
+  if (errPermohonan) {
+    return errorResponse(res, 500, 'Gagal mengambil data material laporan', errPermohonan.message);
+  }
+
+  const permohonanList = Array.isArray(releasedPermohonan) ? releasedPermohonan : [];
+
+  // Untuk tiap tugas, cocokan rincian material yang dirilis (single maupun batch tugas_ids)
+  const laporanLengkap = (tugasList || []).map((tugas) => {
+    const materialTerpakai = permohonanList.filter((p) => {
+      const batchIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
+        ? p.tugas_ids.map(Number)
+        : (p.tugas_id ? [Number(p.tugas_id)] : []);
+      return Number(p.tugas_id) === Number(tugas.id) || batchIds.includes(Number(tugas.id));
+    });
+
+    return {
+      ...tugas,
+      material_terpakai: materialTerpakai,
+    };
+  });
 
   return successResponse(res, 200, 'Data laporan audit berhasil diambil', laporanLengkap, {
     laporan: laporanLengkap,
@@ -77,10 +90,12 @@ exports.getLaporanById = async (req, res) => {
     return errorResponse(res, 404, 'Tugas tidak ditemukan');
   }
 
-  const { data: permohonan } = await supabase
+  const { data: releasedPermohonan, error: errPermohonan } = await supabase
     .from('permohonan')
     .select(`
       id,
+      tugas_id,
+      tugas_ids,
       status,
       waktu_request,
       detail_permohonan (
@@ -88,12 +103,22 @@ exports.getLaporanById = async (req, res) => {
         barang:barang_id ( nama_barang, satuan )
       )
     `)
-    .eq('tugas_id', parsedId)
-    .eq('status', 'Approved');
+    .eq('status', 'Released');
+
+  if (errPermohonan) {
+    return errorResponse(res, 500, 'Gagal mengambil data material laporan', errPermohonan.message);
+  }
+
+  const materialTerpakai = (releasedPermohonan || []).filter((p) => {
+    const batchIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
+      ? p.tugas_ids.map(Number)
+      : (p.tugas_id ? [Number(p.tugas_id)] : []);
+    return Number(p.tugas_id) === parsedId || batchIds.includes(parsedId);
+  });
 
   const detailData = {
     ...tugas,
-    material_terpakai: permohonan || [],
+    material_terpakai: materialTerpakai,
   };
 
   return successResponse(res, 200, 'Data laporan detail berhasil diambil', detailData, {

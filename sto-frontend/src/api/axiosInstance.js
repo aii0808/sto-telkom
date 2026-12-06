@@ -11,10 +11,13 @@ const api = axios.create({
 // Request Interceptor: Attach Auth Token or Session
 api.interceptors.request.use(
   (config) => {
-    const user = JSON.parse(localStorage.getItem('user') || 'null');
-    if (user && user.token) {
-      config.headers.Authorization = `Bearer ${user.token}`;
-    }
+    try {
+      const raw = sessionStorage.getItem('sto_active_user');
+      const user = raw ? JSON.parse(raw) : null;
+      if (user && user.token) {
+        config.headers.Authorization = `Bearer ${user.token}`;
+      }
+    } catch {}
     return config;
   },
   (error) => {

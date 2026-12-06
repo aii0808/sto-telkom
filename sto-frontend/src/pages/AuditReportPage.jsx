@@ -73,13 +73,13 @@ export default function AuditReportPage() {
   // Route Guard: Laporan Audit Formal Khusus Hak Akses Pimpinan
   useEffect(() => {
     try {
-      const stored = localStorage.getItem('user');
-      const user = stored ? JSON.parse(stored) : (currentUser || null);
+      const stored = sessionStorage.getItem('sto_active_user');
+      const user = currentUser || (stored ? JSON.parse(stored) : null);
       if (!user || user?.role !== 'pimpinan') {
-        navigate('/');
+        navigate('/login', { replace: true });
       }
     } catch {
-      navigate('/');
+      navigate('/login', { replace: true });
     }
   }, [navigate, currentUser]);
 
@@ -124,7 +124,12 @@ export default function AuditReportPage() {
 
   // Filter logic
   const filteredTasks = enrichedTasks.filter(task => {
-    const matchStatus = statusFilter === 'all' || (task.status || '').toLowerCase() === statusFilter.toLowerCase();
+    const normalizedStatus = (task.status || '').toLowerCase().trim();
+    const matchStatus =
+      statusFilter === 'all' ||
+      (statusFilter === 'progress'
+        ? ['progress', 'in_progress', 'in-progress'].includes(normalizedStatus)
+        : normalizedStatus === statusFilter.toLowerCase());
     const matchJenis = jenisFilter === 'all' || task.jenis_kerja === jenisFilter;
     const matchTech = technicianFilter === 'all' || String(task.teknisi_id) === String(technicianFilter);
     const matchSearch =
@@ -151,14 +156,23 @@ export default function AuditReportPage() {
   };
 
   const completedCount = enrichedTasks.filter(t => ['done', 'selesai', 'closed'].includes(String(t.status || '').toLowerCase())).length;
-  const inProgressCount = enrichedTasks.filter(t => ['progress', 'in_progress', 'assigned', 'pengerjaan'].includes(String(t.status || '').toLowerCase())).length;
+  const inProgressCount = enrichedTasks.filter(t => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(t.status || '').toLowerCase())).length;
   const totalMaterialsUsed = enrichedTasks.reduce((acc, t) => acc + t.materialsUsed.length, 0);
 
   return (
     <div className={`min-h-screen flex flex-col lg:flex-row ${isDark ? 'bg-[#0a0f1d] text-slate-100' : 'bg-slate-50 text-slate-800'} transition-colors duration-300`}>
       {/* Left Sidebar */}
       <div className="no-print">
-        <ModernSidebar activeTab="laporan-kerja" />
+        <ModernSidebar
+          activeTab="laporan-kerja"
+          onTabChange={(tab) => {
+            if (tab === 'laporan-kerja') return;
+            try {
+              sessionStorage.setItem('sto_active_tab_pimpinan', tab);
+            } catch {}
+            navigate('/dashboard-pimpinan');
+          }}
+        />
       </div>
 
       <main className={`flex-1 min-w-0 ${sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'} transition-all duration-300`}>
@@ -432,7 +446,7 @@ export default function AuditReportPage() {
               <div className="h-20 flex items-center justify-center">
                 <span className={`${isDark ? 'text-slate-600' : 'text-slate-400'} italic text-[11px] print-text-dark`}>( Tanda Tangan Digital )</span>
               </div>
-              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>Ahmad Fadli</p>
+              <p className={`font-bold ${isDark ? 'text-white' : 'text-slate-900'} print-text-dark underline`}>{currentUser?.nama_lengkap || 'Pimpinan STO'}</p>
               <p className="text-[10px]">NIK: TA-2024-09881</p>
             </div>
 

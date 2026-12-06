@@ -180,6 +180,18 @@ const uploadDataUrlToSupabaseBucket = async (inputStr, storagePath) => {
   }
 };
 
+const readSessionUser = () => {
+  try {
+    if (typeof window === 'undefined') return null;
+    const saved = sessionStorage.getItem('sto_active_user');
+    if (saved && saved !== 'null' && saved !== 'undefined') {
+      const parsed = JSON.parse(saved);
+      return parsed && parsed.id && parsed.role ? parsed : null;
+    }
+  } catch { /* ignore */ }
+  return null;
+};
+
 export function AppProvider({ children }) {
   const stoChannelRef = useRef(null);
 
@@ -203,20 +215,10 @@ export function AppProvider({ children }) {
   const [syncStatus, setSyncStatus] = useState('syncing'); // 'synced' | 'local' | 'syncing' | 'offline'
   const [lastSyncedAt, setLastSyncedAt] = useState(() => localStorage.getItem('sto_lastSyncedAt') || null);
 
-  // 2. Current Active User (Session)
-  // Membaca sesi aktif dari sessionStorage agar saat halaman di-refresh (F5) tetap login di halaman aktif
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem('sto_active_user');
-      if (saved && saved !== 'null' && saved !== 'undefined') {
-        const parsed = JSON.parse(saved);
-        if (parsed && parsed.id && parsed.role) {
-          return parsed;
-        }
-      }
-    } catch { /* ignore */ }
-    return null; // Link dibuka pertama kali lewat share/tab baru wajib login
-  });
+  // 2. Current Active User (Session - terisolasi per tab melalui sessionStorage)
+  const [currentUser, setCurrentUser] = useState(() => readSessionUser());
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
 
   // 3. Database Tables
   const [users, setUsers] = useState(() => {
@@ -384,17 +386,13 @@ export function AppProvider({ children }) {
     }, 4000);
   }, []);
 
-  // Sync Session ke sessionStorage & LocalStorage
+  // Sync Session ke sessionStorage saja agar sesi antar-tab tidak saling menimpa
   useEffect(() => {
     try {
       if (currentUser) {
         sessionStorage.setItem('sto_active_user', JSON.stringify(currentUser));
-        localStorage.setItem('sto_currentUser', JSON.stringify(currentUser));
-        localStorage.setItem('user', JSON.stringify(currentUser));
       } else {
         sessionStorage.removeItem('sto_active_user');
-        localStorage.removeItem('sto_currentUser');
-        localStorage.removeItem('user');
       }
     } catch {}
   }, [currentUser]);
@@ -544,6 +542,7 @@ export function AppProvider({ children }) {
             const isExplicitDbActive = [
               'progress',
               'in_progress',
+              'in-progress',
               'assigned',
               'menunggu_material',
               'material_approved',
@@ -737,7 +736,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'tugas_baru' }, ({ payload }) => {
         if (payload && payload.id) {
           setTugas((prev) => [payload, ...prev.filter(t => t.id !== payload.id)]);
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi') {
             showToast(`🚨 TIKET BARU DITERBITKAN: ${payload.jenis_kerja || 'Pekerjaan'} di ${payload.lokasi || 'Payakumbuh'}`, 'info');
           }
@@ -750,7 +749,7 @@ export function AppProvider({ children }) {
             teknisi_id: payload.teknisi_id,
             status: 'Progress'
           } : t));
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'pimpinan') {
             showToast(`👷 Tiket #${payload.tugas_id} telah diambil oleh ${payload.teknisi_nama || 'Teknisi'}!`, 'info');
           }
@@ -760,7 +759,7 @@ export function AppProvider({ children }) {
         if (payload && payload.id) {
           const normalized = normalizePermohonan(payload);
           setPermohonan((prev) => [normalized, ...prev.filter(p => Number(p.id) !== Number(normalized.id))]);
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'pimpinan') {
             const tiketText = normalized.tugas_ids.length > 1
               ? `Batch ${normalized.tugas_ids.length} Tiket (${normalized.tugas_ids.map(id => `#${id}`).join(', ')})`
@@ -772,7 +771,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'permohonan_approved' }, ({ payload }) => {
         if (payload && payload.id) {
           setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? { ...p, status: 'Approved' } : p));
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'gudang') {
             showToast(`✅ Permohonan #${payload.id} disetujui Pimpinan! Siap diserahkan ke teknisi.`, 'success');
           } else if (curUser?.role === 'teknisi') {
@@ -787,7 +786,7 @@ export function AppProvider({ children }) {
             status: 'Rejected',
             catatan_pimpinan: payload.catatan_pimpinan
           } : p));
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi' && (!payload.teknisi_id || Number(curUser.id) === Number(payload.teknisi_id))) {
             showToast(`⚠️ Permohonan #${payload.id} DITOLAK Pimpinan: "${payload.catatan_pimpinan || 'Coba periksa lagi material'}". Silakan ajukan ulang!`, 'error');
             playNotificationChime();
@@ -837,7 +836,7 @@ export function AppProvider({ children }) {
       .on('broadcast', { event: 'material_released' }, ({ payload }) => {
         if (payload && payload.id) {
           setPermohonan((prev) => prev.map(p => Number(p.id) === Number(payload.id) ? { ...p, status: 'Released' } : p));
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi') {
             showToast(`📦 Material telah diserahkan Gudang! Status: Dalam Perjalanan menuju lokasi.`, 'success');
           }
@@ -859,7 +858,7 @@ export function AppProvider({ children }) {
             ...(payload.catatan_selesai ? { catatan_selesai: payload.catatan_selesai } : {}),
             ...(payload.waktu_selesai ? { waktu_selesai: formatClosingTimestamp(payload.waktu_selesai) } : {})
           } : t));
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'pimpinan') {
             showToast(`🎉 Tiket #${payload.tugas_id} telah selesai dikerjakan & BASTP diterbitkan!`, 'success');
           }
@@ -875,7 +874,7 @@ export function AppProvider({ children }) {
             const nextDone = doneList.filter(dId => Number(dId) !== delId);
             localStorage.setItem('sto_done_tasks', JSON.stringify(nextDone));
           } catch {}
-          const curUser = JSON.parse(localStorage.getItem('user') || 'null');
+          const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'teknisi') {
             showToast(`ℹ️ Tiket #${delId} telah dibatalkan / dihapus oleh Pimpinan STO.`, 'info');
           }
@@ -983,11 +982,7 @@ export function AppProvider({ children }) {
   const logout = useCallback(() => {
     sessionStorage.removeItem('sto_active_user');
     sessionStorage.removeItem('sto_splash_seen');
-    localStorage.removeItem('user');
-    localStorage.removeItem('sto_currentUser');
-    localStorage.removeItem('sto_active_tab_pimpinan');
-    localStorage.removeItem('sto_active_tab_teknisi');
-    localStorage.removeItem('sto_active_tab_gudang');
+    sessionStorage.removeItem('sto_redirect_after_login');
     sessionStorage.removeItem('sto_active_tab_pimpinan');
     sessionStorage.removeItem('sto_active_tab_teknisi');
     sessionStorage.removeItem('sto_active_tab_gudang');
@@ -1341,7 +1336,7 @@ export function AppProvider({ children }) {
 
     const tempPermohonanId = permohonan.length > 0 ? Math.max(...permohonan.map(p => Number(p.id) || 0)) + 1 : 501;
     let startDetailId = detailPermohonan.length > 0 ? Math.max(...detailPermohonan.map(d => Number(d.id) || 0)) + 1 : 1;
-    const activeTechId = Number(currentUser?.id || (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || '{}')?.id : null) || 2);
+    const activeTechId = Number(currentUser?.id || readSessionUser()?.id || 2);
 
     const localDetailsTemplate = (items || []).map(item => ({
       id: startDetailId++,
@@ -2567,7 +2562,7 @@ export function AppProvider({ children }) {
     // 2. Fallback Supabase HANYA jika Backend offline (!err.response)
     if (!backendHandled && isSupabaseConfigured()) {
       const { error: dbErr } = await supabase.from('tugas').update({
-        status: 'Progress'
+        status: 'In-Progress'
       }).eq('id', parsedId);
       if (dbErr) {
         const dbMsg = dbErr.message || 'Gagal mencatat check-in ke database.';
@@ -3027,7 +3022,7 @@ export function AppProvider({ children }) {
     return tugas.filter(t => {
       const isMyTask = Number(t.teknisi_id) === Number(currentUser.id);
       const s = String(t.status || '').toLowerCase().trim();
-      return isMyTask && (s === 'progress' || s === 'in_progress' || s === 'assigned' || s === 'menunggu_material' || s === 'pengerjaan');
+      return isMyTask && (s === 'progress' || s === 'in_progress' || s === 'in-progress' || s === 'assigned' || s === 'menunggu_material' || s === 'pengerjaan');
     });
   }, [tugas, currentUser?.id]);
 
@@ -3172,7 +3167,7 @@ export function AppProvider({ children }) {
     const totalOpen = openTasks.length;
     const totalProgress = tugas.filter(t => {
       const s = String(t.status || '').toLowerCase().trim();
-      return s === 'progress' || s === 'in_progress';
+      return s === 'progress' || s === 'in_progress' || s === 'in-progress';
     }).length;
     const totalPermohonanPending = permohonan.filter(p => p.status === 'Pending').length;
     const totalPermohonanApproved = permohonan.filter(p => p.status === 'Approved').length;

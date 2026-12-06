@@ -8,7 +8,13 @@ export default function CetakSuratPermohonan({ initialRequestId = null }) {
   const { isDark } = useTheme();
   const { permohonan, detailPermohonan, barang, tugas, users, currentUser } = useApp();
 
-  const effectiveUser = currentUser || (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || 'null') : null);
+  const effectiveUser = currentUser || (() => {
+    try {
+      return typeof window !== 'undefined' ? JSON.parse(sessionStorage.getItem('sto_active_user') || 'null') : null;
+    } catch {
+      return null;
+    }
+  })();
   const currentTechId = effectiveUser?.id ? Number(effectiveUser.id) : null;
   const isTeknisi = effectiveUser?.role === 'teknisi';
 

@@ -26,7 +26,7 @@ export default function AnalyticsChartsPimpinan({ tugas = [], barang = [], onNav
   // =========================================================================
   const totalTasks = tugas.length || 0;
   const isDoneTask = (status) => ['done', 'selesai', 'closed'].includes(String(status || '').toLowerCase());
-  const isProgressTask = (status) => ['progress', 'in_progress', 'assigned', 'pengerjaan'].includes(String(status || '').toLowerCase());
+  const isProgressTask = (status) => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(status || '').toLowerCase());
 
   const doneCount = tugas.filter(t => isDoneTask(t.status)).length;
   const progressCount = tugas.filter(t => isProgressTask(t.status)).length;

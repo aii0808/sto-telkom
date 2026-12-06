@@ -29,7 +29,7 @@ function RequestBarangModal({ tugasId, onClose, onSuccess }) {
     return st === 'done' || st === 'selesai' || st === 'closed';
   };
 
-  const currentTechId = Number(currentUser?.id || (typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || '{}')?.id : null) || 2);
+  const currentTechId = Number(currentUser?.id || (typeof window !== 'undefined' ? JSON.parse(sessionStorage.getItem('sto_active_user') || '{}')?.id : null) || 2);
   const myActiveTasks = tugas.filter(
     (t) => Number(t.teknisi_id) === currentTechId && !isDoneStatus(t.status)
   );

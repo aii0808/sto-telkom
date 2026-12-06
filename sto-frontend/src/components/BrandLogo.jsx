@@ -66,7 +66,7 @@ export default function BrandLogo({
     if (!clickable) return;
 
     try {
-      const rawUser = localStorage.getItem('user');
+      const rawUser = sessionStorage.getItem('sto_active_user');
       const user = currentUser || (rawUser ? JSON.parse(rawUser) : null);
       const role = user?.role;
 

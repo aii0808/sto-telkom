@@ -1,5 +1,5 @@
 // oxlint-disable no-unused-vars react/set-state-in-effect
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
@@ -43,6 +43,7 @@ export default function DetailTiketTelegram() {
     tugas,
     odp,
     barang = [],
+    syncStatus,
     claimTugas,
     checkInTugas,
     closeTugas,
@@ -54,10 +55,14 @@ export default function DetailTiketTelegram() {
   const [isAuthChecking, setIsAuthChecking] = useState(true);
 
   useEffect(() => {
-    const savedUser = localStorage.getItem('user');
-    if (!savedUser && !currentUser) {
+    let sessionUser = null;
+    try {
+      const savedUser = sessionStorage.getItem('sto_active_user');
+      sessionUser = savedUser ? JSON.parse(savedUser) : null;
+    } catch {}
+    if (!sessionUser && !currentUser) {
       sessionStorage.setItem('sto_redirect_after_login', `/tiket/${id}`);
-      navigate(`/login?redirect=/tiket/${id}`);
+      navigate(`/login?redirect=/tiket/${id}`, { replace: true });
       return;
     }
     setIsAuthChecking(false);
@@ -131,15 +136,26 @@ export default function DetailTiketTelegram() {
   const isOntBound = Boolean(task?.sn_ont) || requestSent;
 
   // Fase 4: Check-In Lokasi
-  const [checkInDone, setCheckInDone] = useState(Boolean(task.checkin?.verified));
-  const [checkInCoords, setCheckInCoords] = useState(task.checkin || null);
+  const [checkInDone, setCheckInDone] = useState(Boolean(task?.checkin?.verified));
+  const [checkInCoords, setCheckInCoords] = useState(task?.checkin || null);
   const [isLocating, setIsLocating] = useState(false);
 
   // Fase 5: Closing Data
-  const [redamanDbm, setRedamanDbm] = useState(task.redaman_dbm || -18.5);
+  const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || -18.5);
   const [customerSignature, setCustomerSignature] = useState(null);
   const [fotoOnt, setFotoOnt] = useState(null);
   const [isSubmittingClose, setIsSubmittingClose] = useState(false);
+
+  const hydratedTaskIdRef = useRef(null);
+
+  useEffect(() => {
+    if (!task || hydratedTaskIdRef.current === task.id) return;
+    hydratedTaskIdRef.current = task.id;
+    setSnOnt(task.sn_ont || '');
+    setCheckInDone(Boolean(task.checkin?.verified));
+    setCheckInCoords(task.checkin || null);
+    setRedamanDbm(task.redaman_dbm || -18.5);
+  }, [task]);
 
   // Handler Upload / Kamera Foto Bukti Fisik ONT
   const handleFotoOntChange = async (e) => {
@@ -259,6 +275,18 @@ export default function DetailTiketTelegram() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white text-xs">
         Memverifikasi sesi teknisi...
+      </div>
+    );
+  }
+
+  if (!task && syncStatus === 'syncing') {
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-[#0a0f1d] text-white' : 'bg-slate-50 text-slate-900'}`}>
+        <div className={`p-8 max-w-md w-full rounded-3xl border text-center space-y-3 shadow-xl ${isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200'}`}>
+          <div className="w-8 h-8 rounded-full border-2 border-rose-500 border-t-transparent animate-spin mx-auto" />
+          <div className="text-sm font-bold">Memuat data tiket #{ticketId || id}...</div>
+          <div className="text-xs text-slate-400">Menyinkronkan detail penugasan dari server.</div>
+        </div>
       </div>
     );
   }

@@ -70,17 +70,20 @@ export default function GudangDashboard() {
     tambahStokBarang,
     deleteBarang,
     ontSerials = [],
+    currentUser,
     showToast,
     sidebarCollapsed
   } = useApp();
 
   const user = React.useMemo(() => {
+    if (currentUser) return currentUser;
     try {
-      return JSON.parse(localStorage.getItem('user')) || { id: 4, nama_lengkap: 'Siti Rahmawati', role: 'gudang' };
+      const s = sessionStorage.getItem('sto_active_user');
+      return s ? JSON.parse(s) : null;
     } catch {
-      return { id: 4, nama_lengkap: 'Siti Rahmawati', role: 'gudang' };
+      return null;
     }
-  }, []);
+  }, [currentUser]);
 
   const [activeMenu, setActiveMenu] = useState(() => {
     try {
@@ -163,7 +166,7 @@ export default function GudangDashboard() {
 
   useEffect(() => {
     if (!user || user?.role !== 'gudang') {
-      navigate('/');
+      navigate('/login', { replace: true });
     }
   }, [navigate, user]);
 

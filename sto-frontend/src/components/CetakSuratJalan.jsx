@@ -54,7 +54,7 @@ export default function CetakSuratJalan({ initialRequestId = null }) {
   const loggedInUser = useMemo(() => {
     if (currentUser) return currentUser;
     try {
-      return JSON.parse(localStorage.getItem('user') || 'null');
+      return JSON.parse(sessionStorage.getItem('sto_active_user') || 'null');
     } catch {
       return null;
     }

@@ -10,7 +10,7 @@ import { useTheme } from '../context/ThemeContext';
 
 function FormTugas({ onCreated }) {
   const { isDark } = useTheme();
-  const { createTugas, odp = [], users = [], showToast } = useApp();
+  const { createTugas, odp = [], users = [], currentUser, showToast } = useApp();
 
   const [jenisKerja, setJenisKerja] = useState('Pasang Baru');
   const [selectedTeknisiId, setSelectedTeknisiId] = useState('99');
@@ -28,7 +28,13 @@ function FormTugas({ onCreated }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
 
-  const user = JSON.parse(localStorage.getItem('user')) || { id: 1, nama_lengkap: 'Robby Permana Putra' };
+  const user = currentUser || (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('sto_active_user') || 'null');
+    } catch {
+      return null;
+    }
+  })() || { id: 1, nama_lengkap: 'Robby Permana Putra' };
 
   // Set default ODP jika data ODP telah termuat
   useEffect(() => {
