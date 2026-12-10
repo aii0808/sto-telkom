@@ -1,9 +1,14 @@
 import React from 'react';
 import { Printer, X, FileText } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
+import { useApp } from '../context/AppContext';
 
 export default function CetakSuratPermintaan({ task, items = [], onClose }) {
   const { isDark } = useTheme();
+  const { users = [] } = useApp();
+  const gudangUser = users.find((u) => String(u.role || '').toLowerCase() === 'gudang');
+  const pimpinanUser = users.find((u) => String(u.role || '').toLowerCase() === 'pimpinan');
+  const teknisiUser = users.find((u) => Number(u.id) === Number(task?.teknisi_id));
 
   const handlePrint = () => {
     const originalTitle = document.title;
@@ -26,14 +31,7 @@ export default function CetakSuratPermintaan({ task, items = [], onClose }) {
     year: 'numeric'
   });
 
-  const defaultItems = [
-    { nama: 'Kabel FO Dropcore 1-Core', jumlah: '150', satuan: 'meter', fungsi: 'Penarikan ODP ke Pelanggan' },
-    { nama: 'Modem ONT ZTE F670L Dual Band', jumlah: '1', satuan: 'unit', fungsi: 'CPE Perangkat Pelanggan' },
-    { nama: 'Roset Optik 1-Port + Adapter SC/UPC', jumlah: '1', satuan: 'pcs', fungsi: 'Terminasi Dinding Indoor' },
-    { nama: 'Patchcord SC/UPC - SC/UPC 2M', jumlah: '1', satuan: 'pcs', fungsi: 'Jumper Roset ke Modem' }
-  ];
-
-  const displayItems = items.length > 0 ? items : defaultItems;
+  const displayItems = Array.isArray(items) ? items : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in overflow-y-auto">
@@ -86,7 +84,7 @@ export default function CetakSuratPermintaan({ task, items = [], onClose }) {
               <span className="inline-block px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded font-bold text-[9px] uppercase">
                 FORM SPM-GUDANG
               </span>
-              <div className="text-slate-600 mt-1">No: SPM/TA-PYK/{task?.id || '101'}/{new Date().getFullYear()}</div>
+              <div className="text-slate-600 mt-1">No: SPM/TA-PYK/{task?.id || '-'}/{new Date().getFullYear()}</div>
               <div className="text-slate-500">Tanggal: {currentDate}</div>
             </div>
           </div>
@@ -96,21 +94,21 @@ export default function CetakSuratPermintaan({ task, items = [], onClose }) {
               SURAT PERMINTAAN MATERIAL KERJA LAPANGAN
             </h2>
             <p className="text-[10px] text-slate-500">
-              Acuan Tiket Penugasan Lapangan #{task?.id || '101'} &mdash; {task?.jenis_kerja || 'Pasang Baru IndiHome'}
+              Acuan Tiket Penugasan Lapangan #{task?.id || '-'} &mdash; {task?.jenis_kerja || '-'}
             </p>
           </div>
 
           {/* Rincian Tiket & Lokasi */}
           <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-[11px]">
             <div>
-              <div><strong className="text-slate-600">Teknisi Pemohon:</strong> {task?.teknisi?.nama_lengkap || 'Ahmad Fadli'}</div>
-              <div><strong className="text-slate-600">Pelanggan:</strong> {task?.pelanggan_nama || 'Bpk. Rian Hidayat'}</div>
-              <div><strong className="text-slate-600">Kontak:</strong> {task?.pelanggan_telp || '081267890123'}</div>
+              <div><strong className="text-slate-600">Teknisi Pemohon:</strong> {task?.teknisi?.nama_lengkap || teknisiUser?.nama_lengkap || '-'}</div>
+              <div><strong className="text-slate-600">Pelanggan:</strong> {task?.pelanggan_nama || '-'}</div>
+              <div><strong className="text-slate-600">Kontak:</strong> {task?.pelanggan_telp || '-'}</div>
             </div>
             <div>
-              <div><strong className="text-slate-600">Acuan ODP:</strong> {task?.odp_kode || 'ODP-PYK-FA/001'}</div>
-              <div><strong className="text-slate-600">Alamat Kerja:</strong> {task?.lokasi || 'Koto Nan IV, Payakumbuh'}</div>
-              <div><strong className="text-slate-600">Status ODP:</strong> <span className="text-emerald-700 font-bold">Tersedia (HIJAU)</span></div>
+              <div><strong className="text-slate-600">Acuan ODP:</strong> {task?.odp_kode || task?.odp_id || '-'}</div>
+              <div><strong className="text-slate-600">Alamat Kerja:</strong> {task?.lokasi || '-'}</div>
+              <div><strong className="text-slate-600">Status Tiket:</strong> <span className="text-emerald-700 font-bold">{task?.status || '-'}</span></div>
             </div>
           </div>
 
@@ -131,7 +129,13 @@ export default function CetakSuratPermintaan({ task, items = [], onClose }) {
                 </tr>
               </thead>
               <tbody>
-                {displayItems.map((item, idx) => (
+                {displayItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="border border-slate-300 p-3 text-center text-slate-500 italic">
+                      Belum ada rincian material pada permohonan ini.
+                    </td>
+                  </tr>
+                ) : displayItems.map((item, idx) => (
                   <tr key={idx} className="hover:bg-slate-50">
                     <td className="border border-slate-300 p-2 text-center">{idx + 1}</td>
                     <td className="border border-slate-300 p-2 font-medium">{item.nama || item.nama_barang}</td>
@@ -151,21 +155,21 @@ export default function CetakSuratPermintaan({ task, items = [], onClose }) {
               <div className="text-slate-500 uppercase font-semibold">Teknisi Pemohon</div>
               <div className="h-14"></div>
               <div className="font-bold border-t border-slate-400 pt-1 inline-block w-4/5">
-                {task?.teknisi?.nama_lengkap || 'Ahmad Fadli'}
+                {task?.teknisi?.nama_lengkap || teknisiUser?.nama_lengkap || 'Teknisi Lapangan'}
               </div>
             </div>
             <div>
               <div className="text-slate-500 uppercase font-semibold">Petugas Gudang (Rilis)</div>
               <div className="h-14"></div>
               <div className="font-bold border-t border-slate-400 pt-1 inline-block w-4/5">
-                Siti Rahmawati
+                {gudangUser?.nama_lengkap || 'Petugas Gudang STO'}
               </div>
             </div>
             <div>
               <div className="text-slate-500 uppercase font-semibold">Pimpinan Wilayah STO</div>
               <div className="h-14"></div>
               <div className="font-bold border-t border-slate-400 pt-1 inline-block w-4/5">
-                Robby Permana Putra
+                {pimpinanUser?.nama_lengkap || 'Pimpinan STO Payakumbuh'}
               </div>
             </div>
           </div>

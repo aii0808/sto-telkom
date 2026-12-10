@@ -28,7 +28,7 @@ export default function KelolaPegawai({
 
   const [nama, setNama] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('password123');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState('teknisi');
   const [submitting, setSubmitting] = useState(false);
   const [filterRole, setFilterRole] = useState('all');
@@ -42,20 +42,25 @@ export default function KelolaPegawai({
       showToast('Nama, email, dan kata sandi wajib diisi!', 'error');
       return;
     }
+    if (password.trim().length < 6) {
+      showToast('Kata sandi minimal 6 karakter!', 'error');
+      return;
+    }
 
     setSubmitting(true);
     try {
       await addUser({
         nama_lengkap: nama.trim(),
         email: email.toLowerCase().trim(),
-        password,
-        role
+        password: password.trim(),
+        role,
+        status_verifikasi: 'Verified'
       });
 
       setAddModalOpen(false);
       setNama('');
       setEmail('');
-      setPassword('password123');
+      setPassword('');
       showToast(`Akun pegawai ${nama} berhasil ditambahkan ke database!`, 'success');
     } catch (err) {
       console.error(err);
@@ -367,9 +372,10 @@ export default function KelolaPegawai({
                 <input
                   type="password"
                   required
+                  minLength={6}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  placeholder="Minimal 6 karakter"
                   className={`w-full p-2.5 rounded-xl border text-xs outline-none ${
                     isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-300'
                   }`}

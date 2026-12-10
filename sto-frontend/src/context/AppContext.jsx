@@ -47,15 +47,10 @@ import {
   formatTelegramMapsUrl,
   TELEGRAM_SEPARATOR
 } from '../utils/telegramHelper';
-import {
-  initialUsers,
-  initialBarang,
-  initialTugas,
-  initialPermohonan,
-  initialDetailPermohonan,
-  initialOdp,
-  STO_COORDINATES
-} from '../data/seedData';
+import { STO_COORDINATES } from '../config/constants';
+
+const EMPTY_ARRAY = Object.freeze([]);
+const NOOP = () => {};
 
 const extractServerErrorMessage = (apiErr, fallbackMsg = 'Terjadi kesalahan pada server.') =>
   apiErr?.response?.data?.message ||
@@ -106,11 +101,7 @@ const stripUserSecrets = (u) => {
   return safe;
 };
 
-const SEED_USER_EMAILS = new Set(
-  initialUsers.map(u => String(u.email || '').toLowerCase().trim()).filter(Boolean)
-);
-
-const dedupeUsersById = (list = [], { excludeSeedEmails = false } = {}) => {
+const dedupeUsersById = (list = []) => {
   const userMap = new Map();
   const seenEmails = new Set();
 
@@ -120,7 +111,6 @@ const dedupeUsersById = (list = [], { excludeSeedEmails = false } = {}) => {
     const idKey = String(u.id);
     const emailKey = String(u.email || '').toLowerCase().trim();
 
-    if (excludeSeedEmails && emailKey && SEED_USER_EMAILS.has(emailKey)) return;
     if (userMap.has(idKey)) return;
     if (emailKey && seenEmails.has(emailKey)) return;
 
@@ -324,7 +314,7 @@ export function AppProvider({ children }) {
         }
       } catch {}
     }
-    return isSupabaseConfigured() ? [] : dedupeUsersById(initialUsers);
+    return [];
   });
 
   const [barang, setBarang] = useState(() => {
@@ -336,12 +326,11 @@ export function AppProvider({ children }) {
         if (Array.isArray(parsed)) return parsed;
       } catch {}
     }
-    return isSupabaseConfigured() ? [] : initialBarang;
+    return [];
   });
 
   const [tugas, setTugas] = useState(() => {
     if (!readSessionUser()) return [];
-    // Jika Supabase terhubung, inisialisasi awal ke array kosong agar realtime dari Supabase dan tidak memunculkan data tiket yang telah dihapus
     if (isSupabaseConfigured()) {
       return [];
     }
@@ -352,7 +341,7 @@ export function AppProvider({ children }) {
         if (Array.isArray(parsed)) return parsed;
       } catch {}
     }
-    return initialTugas;
+    return [];
   });
 
   const [permohonan, setPermohonan] = useState(() => {
@@ -364,7 +353,7 @@ export function AppProvider({ children }) {
         if (Array.isArray(parsed)) return parsed.map(normalizePermohonan);
       } catch {}
     }
-    return isSupabaseConfigured() ? [] : initialPermohonan.map(normalizePermohonan);
+    return [];
   });
 
   const [detailPermohonan, setDetailPermohonan] = useState(() => {
@@ -376,7 +365,7 @@ export function AppProvider({ children }) {
         if (Array.isArray(parsed)) return parsed;
       } catch {}
     }
-    return isSupabaseConfigured() ? [] : initialDetailPermohonan;
+    return [];
   });
 
   // Database Nomor Seri ONT (Audit Lifecycle Realtime)
@@ -392,10 +381,9 @@ export function AppProvider({ children }) {
     return [];
   });
 
-  // GPS Tracking dinonaktifkan sesuai kebutuhan produksi
-  const trackingGps = [];
-  const setTrackingGps = () => {};
-  const initialTrackingGps = [];
+  // Referensi statis (mencegah re-render berulang pada useMemo)
+  const trackingGps = EMPTY_ARRAY;
+  const setTrackingGps = NOOP;
 
   const [odp, setOdp] = useState(() => {
     if (!readSessionUser()) return [];
@@ -406,11 +394,10 @@ export function AppProvider({ children }) {
         if (Array.isArray(parsed)) return parsed;
       } catch {}
     }
-    return isSupabaseConfigured() ? [] : initialOdp;
+    return [];
   });
 
-  // Bersihkan cache lama sto_pelanggan dummy jika masih tersisa di browser
-  const setPelanggan = useCallback(() => {}, []);
+  const setPelanggan = NOOP;
 
   useEffect(() => {
     try {
@@ -660,12 +647,7 @@ export function AppProvider({ children }) {
       const canApplyFetchedPermohonan = lastPermohonanMutationAtRef.current <= fetchStartedAt;
 
       if (Array.isArray(resUsers.data) && resUsers.data.length > 0) {
-        setUsers((prev) => {
-          // Prioritaskan data Supabase (by ID), lalu pertahankan hanya user lokal non-seed yang tidak bentrok ID/email
-          const supabaseUsers = dedupeUsersById(resUsers.data);
-          const localPending = dedupeUsersById(prev, { excludeSeedEmails: true });
-          return dedupeUsersById([...supabaseUsers, ...localPending]);
-        });
+        setUsers(dedupeUsersById(resUsers.data));
       }
 
       if (Array.isArray(resBarang.data) && canApplyFetchedPermohonan) {
@@ -3635,7 +3617,12 @@ export function AppProvider({ children }) {
         ? 'Staff Logistik & Inventaris'
         : 'Teknisi Lapangan'
     };
-    const rawPassword = userData.password || 'password123';
+    const rawPassword = String(userData.password || '').trim();
+    if (rawPassword.length < 6) {
+      const msg = 'Kata sandi minimal 6 karakter!';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
 
     // 1. Registrasi via Backend API STO agar password otomatis dienkripsi Bcrypt
     let registeredViaBackend = false;
@@ -3796,9 +3783,8 @@ export function AppProvider({ children }) {
 
   const resetGpsTracking = useCallback(() => {
     localStorage.removeItem('sto_trackingGps');
-    setTrackingGps(initialTrackingGps);
-    showToast('Seluruh data GPS armada berhasil di-reset dan dibersihkan dari duplikasi!', 'success');
-  }, [showToast]);
+    setTrackingGps(EMPTY_ARRAY);
+  }, []);
 
   // =========================================================================
   // MEMOIZED HIGH-PERFORMANCE COMPUTATIONS (useMemo)

@@ -2096,8 +2096,8 @@ export default function WebGISMap({
                       Rekomendasi
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                    Klik langsung pada posisi tiang di peta untuk mengambil titik koordinat GPS secara otomatis.
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Pilih titik langsung di peta.
                   </p>
                 </div>
               </button>
@@ -2118,8 +2118,8 @@ export default function WebGISMap({
                   <h4 className="font-bold text-xs text-white group-hover:text-blue-300">
                     Input Manual
                   </h4>
-                  <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                    Isi data dan koordinat ODP secara manual tanpa memilih lokasi di peta.
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Isi koordinat &amp; data manual.
                   </p>
                 </div>
               </button>

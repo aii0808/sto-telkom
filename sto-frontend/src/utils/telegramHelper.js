@@ -166,7 +166,21 @@ export const buildNewTicketTelegramMessage = ({
 export const sendTelegramAlert = async (text, options = {}) => {
   if (!text) return false;
   const safeText = truncateTelegramMessage(text);
-  const apiBase = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
+  const envUrl = import.meta.env.VITE_API_URL;
+  // Lewati panggilan localhost saat berjalan di produksi HTTPS tanpa VITE_API_URL agar tidak menambah latensi timeout
+  if (!envUrl && typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    return false;
+  }
+  const apiBase = (envUrl || 'http://localhost:5000/api').replace(/\/+$/, '');
+
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    const raw = sessionStorage.getItem('sto_active_user');
+    const user = raw ? JSON.parse(raw) : null;
+    if (user?.token) {
+      headers.Authorization = `Bearer ${user.token}`;
+    }
+  } catch { /* abaikan */ }
 
   try {
     const controller = new AbortController();
@@ -174,7 +188,7 @@ export const sendTelegramAlert = async (text, options = {}) => {
 
     const res = await fetch(`${apiBase}/telegram/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         text: safeText,
         options: {
@@ -187,14 +201,10 @@ export const sendTelegramAlert = async (text, options = {}) => {
     clearTimeout(timer);
 
     if (res.ok) {
-      console.log('[TelegramAlert] Berhasil terkirim via Backend Express.');
       return true;
     }
-
-    console.warn('[TelegramAlert] Backend Express merespons status', res.status, '- pesan Telegram dilewati.');
     return false;
-  } catch (backendErr) {
-    console.warn('[TelegramAlert] Backend Express offline/unreachable, pesan Telegram dilewati dengan aman:', backendErr?.message || backendErr);
+  } catch {
     return false;
   }
 };

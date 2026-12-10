@@ -165,6 +165,15 @@ exports.register = async (req, res) => {
       : 'Pending Approval';
   }
 
+  // Validasi format email & kekuatan password
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(cleanEmail)) {
+    return errorResponse(res, 400, 'Format email tidak valid');
+  }
+  if (String(password).trim().length < 6) {
+    return errorResponse(res, 400, 'Kata sandi minimal 6 karakter');
+  }
+
   // Cek apakah email sudah terdaftar
   const { data: existingUser } = await supabase
     .from('users')

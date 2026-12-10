@@ -61,6 +61,22 @@ CREATE TABLE IF NOT EXISTS public.auth_tokens (
 ALTER TABLE public.auth_tokens ADD COLUMN IF NOT EXISTS is_used BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.auth_tokens ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
 
+-- 1f. Tabel ont_serials (Audit Nomor Seri ONT Realtime Gudang -> Teknisi -> Pelanggan)
+CREATE TABLE IF NOT EXISTS public.ont_serials (
+    id BIGSERIAL PRIMARY KEY,
+    sn VARCHAR(100) UNIQUE NOT NULL,
+    barang_id BIGINT REFERENCES public.barang(id) ON DELETE SET NULL,
+    model VARCHAR(150) NOT NULL,
+    status VARCHAR(40) NOT NULL DEFAULT 'Di Gudang',
+    lokasi TEXT,
+    tugas_id BIGINT REFERENCES public.tugas(id) ON DELETE SET NULL,
+    pelanggan VARCHAR(150),
+    bastp_no VARCHAR(100),
+    teknisi VARCHAR(150),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
 -- =========================================================================
 -- 2. PENGAMANAN ROW LEVEL SECURITY (RLS) & PROTEKSI KOLOM SENSITIF
 -- =========================================================================
@@ -117,12 +133,13 @@ CREATE POLICY "users_insert_register"
   WITH CHECK (role = 'teknisi');
 
 DROP POLICY IF EXISTS "users_update_ops" ON public.users;
+-- Cegah eskalasi role ke 'pimpinan' melalui public anon key!
 CREATE POLICY "users_update_ops"
   ON public.users
   FOR UPDATE
   TO anon, authenticated
-  USING (TRUE)
-  WITH CHECK (TRUE);
+  USING (role <> 'pimpinan')
+  WITH CHECK (role IN ('teknisi', 'gudang'));
 
 DROP POLICY IF EXISTS "users_delete_ops" ON public.users;
 CREATE POLICY "users_delete_ops"
@@ -132,6 +149,9 @@ CREATE POLICY "users_delete_ops"
   USING (role <> 'pimpinan');
 
 -- Policy tabel operasional (memungkinkan sinkronisasi realtime Supabase + backend service_role)
+ALTER TABLE public.ont_serials ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "ont_serials_all_ops" ON public.ont_serials;
+CREATE POLICY "ont_serials_all_ops" ON public.ont_serials FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
 DROP POLICY IF EXISTS "odp_all_ops" ON public.odp;
 CREATE POLICY "odp_all_ops" ON public.odp FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
 
@@ -346,13 +366,13 @@ GRANT EXECUTE ON FUNCTION public.verify_sto_session(TEXT) TO anon, authenticated
 GRANT EXECUTE ON FUNCTION public.verify_sto_magic_token(TEXT) TO anon, authenticated;
 
 -- =========================================================================
--- 4. AKTIFKAN SUPABASE REALTIME PUBLICATION PADA SEMUA TABEL OPERASIONAL
+-- 4. AKTIFKAN SUPABASE REALTIME PUBLICATION & INDEX PERFORMA QUERY CEPAT
 -- =========================================================================
 DO $$
 DECLARE
   tbl TEXT;
 BEGIN
-  FOREACH tbl IN ARRAY ARRAY['tugas', 'permohonan', 'detail_permohonan', 'barang', 'odp'] LOOP
+  FOREACH tbl IN ARRAY ARRAY['tugas', 'permohonan', 'detail_permohonan', 'barang', 'odp', 'ont_serials'] LOOP
     BEGIN
       EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
     EXCEPTION WHEN duplicate_object THEN
@@ -362,3 +382,18 @@ BEGIN
     END;
   END LOOP;
 END $$;
+
+-- Index performa tinggi untuk respons query Supabase < 50ms
+CREATE INDEX IF NOT EXISTS idx_tugas_status ON public.tugas (status);
+CREATE INDEX IF NOT EXISTS idx_tugas_teknisi_id ON public.tugas (teknisi_id);
+CREATE INDEX IF NOT EXISTS idx_tugas_odp_id ON public.tugas (odp_id);
+CREATE INDEX IF NOT EXISTS idx_tugas_created_at ON public.tugas (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_permohonan_status ON public.permohonan (status);
+CREATE INDEX IF NOT EXISTS idx_permohonan_tugas_id ON public.permohonan (tugas_id);
+CREATE INDEX IF NOT EXISTS idx_detail_permohonan_perm_id ON public.detail_permohonan (permohonan_id);
+CREATE INDEX IF NOT EXISTS idx_detail_permohonan_barang_id ON public.detail_permohonan (barang_id);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_token ON public.auth_tokens (token);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_expired_at ON public.auth_tokens (expired_at);
+CREATE INDEX IF NOT EXISTS idx_odp_kode ON public.odp (kode_odp);
+CREATE INDEX IF NOT EXISTS idx_ont_serials_status ON public.ont_serials (status);
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users (LOWER(email));

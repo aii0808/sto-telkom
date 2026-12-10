@@ -641,6 +641,15 @@ exports.checkInTugas = async (req, res) => {
       if (st === 'done' || st === 'closed' || st === 'selesai') {
         return errorResponse(res, 400, 'Tiket sudah selesai dikerjakan (Done) dan tidak dapat melakukan check-in ulang');
       }
+      // Guard kepemilikan tiket (anti-IDOR): teknisi hanya boleh check-in pada tiket miliknya
+      if (
+        req.user?.role === 'teknisi' &&
+        tData.teknisi_id &&
+        Number(tData.teknisi_id) !== 99 &&
+        Number(tData.teknisi_id) !== Number(req.user.id)
+      ) {
+        return errorResponse(res, 403, `Akses ditolak. Tiket #${parsedId} sedang ditangani oleh teknisi lain.`);
+      }
     }
   } catch (errLookup) {
     console.error('[TelegramBot Error]: Lookup tugas checkIn:', errLookup.message);
@@ -727,12 +736,25 @@ exports.closeTugas = async (req, res) => {
     return errorResponse(res, 409, `Tiket #${parsedId} sudah ditutup (Done) sebelumnya. Transaksi duplikat dicegah.`);
   }
 
+  // Guard kepemilikan tiket (anti-IDOR): teknisi hanya boleh closing tiket miliknya sendiri
+  if (
+    req.user?.role === 'teknisi' &&
+    existingTugas.teknisi_id &&
+    Number(existingTugas.teknisi_id) !== 99 &&
+    Number(existingTugas.teknisi_id) !== Number(req.user.id)
+  ) {
+    return errorResponse(res, 403, `Akses ditolak. Tiket #${parsedId} bukan milik akun teknisi Anda.`);
+  }
+
   const hasValidRedaman =
     redaman_dbm !== undefined &&
     redaman_dbm !== null &&
     redaman_dbm !== '' &&
     !Number.isNaN(parseFloat(redaman_dbm));
   const redaman = hasValidRedaman ? Math.round(parseFloat(redaman_dbm) * 100) / 100 : null;
+  if (redaman !== null && (redaman > 0 || redaman < -45)) {
+    return errorResponse(res, 400, `Nilai redaman optik (${redaman} dBm) berada di luar rentang wajar (-45 s.d. 0 dBm).`);
+  }
   const sn = (sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim().toUpperCase() : (existingTugas.sn_ont || '-');
   const cleanPort = (port_odp !== undefined && port_odp !== null && String(port_odp).trim())
     ? String(port_odp).trim().padStart(2, '0')

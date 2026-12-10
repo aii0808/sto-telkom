@@ -801,14 +801,12 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
               <div className={`p-4 sm:p-5 rounded-2xl border ${
                 isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-white border-slate-200'
               } space-y-4`}>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="font-bold text-sm flex items-center gap-2">
-                      <span>Deklarasi &amp; Bukti Kelebihan Material Lapangan</span>
-                    </h3>
-                  </div>
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-bold text-sm">
+                    Material &amp; Kelebihan
+                  </h3>
                   <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 whitespace-nowrap">
-                    SOP Retur Logistik
+                    Retur Gudang
                   </span>
                 </div>
 
@@ -826,7 +824,7 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                   </div>
                   {batchPermInfo && (
                     <p className="text-[10px] text-purple-300/90 leading-snug">
-                      Tiket ini termasuk dalam permohonan batch #{batchPermInfo.id}. Kuantitas di bawah merupakan total material gabungan yang diambil untuk {batchPermInfo.tugasIds.length} pelanggan.
+                      Batch #{batchPermInfo.id} ({batchPermInfo.tugasIds.length} pelanggan)
                     </p>
                   )}
                   <div className="flex flex-wrap gap-1.5">

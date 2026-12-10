@@ -1,25 +1,6 @@
-/**
- * ============================================================================
- * KONFIGURASI APLIKASI EXPRESS (sto-backend/src/app.js)
- * ============================================================================
- * Penjelasan Teknis Operasional:
- * File ini mengatur alur request HTTP, middleware keamanan/CORS, dan rute-rute API.
- * 
- * DAFTAR ENDPOINT API:
- * 1. GET  /                   -> Cek kesehatan server (Health Check)
- * 2. /api/auth                -> Login & Pendaftaran akun teknisi
- * 3. /api/tugas               -> Manajemen tiket tugas (buat tugas, klaim, selesai)
- * 4. /api/barang              -> Inventaris gudang (stok masuk, keluar, edit, hapus)
- * 5. /api/permohonan          -> Permohonan material teknisi & approval pimpinan
- * 6. /api/tracking            -> Pelacakan koordinat GPS teknisi real-time
- * 7. /api/laporan             -> Laporan rekapitulasi audit pekerjaan
- * ============================================================================
- */
-
 const express = require('express');
 const cors = require('cors');
 
-// Mengimpor modul rute (Routes)
 const authRoutes = require('./routes/authRoutes');
 const tugasRoutes = require('./routes/tugasRoutes');
 const permohonanRoutes = require('./routes/permohonanRoutes');
@@ -30,17 +11,80 @@ const telegramRoutes = require('./routes/telegramRoutes');
 const trackingRoutes = require('./routes/trackingRoutes');
 const userRoutes = require('./routes/userRoutes');
 
-// Inisialisasi aplikasi Express
 const app = express();
+app.disable('x-powered-by');
 
-// Middleware 1: CORS agar aplikasi frontend (React di port 5173) diizinkan mengakses API ini
-app.use(cors());
+// 1. Security Headers (Anti Clickjacking, MIME-Sniffing, Referrer Leak)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self)');
+  next();
+});
 
-// Middleware 2: JSON Parser (limit 15mb untuk menampung 3-4 foto bukti BASTP terkompresi)
+// 2. CORS Allowlist (Vercel production + localhost dev + env CORS_ORIGINS)
+const defaultAllowedOrigins = [
+  'https://sto-telkom.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:5173'
+];
+const envOrigins = String(process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([...defaultAllowedOrigins, ...envOrigins]);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Izinkan request server-to-server (tanpa Origin) atau origin terdaftar / preview Vercel
+    if (!origin || allowedOrigins.has(origin) || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin tidak diizinkan oleh kebijakan CORS STO.'));
+  },
+  credentials: true
+}));
+
+// 3. Lightweight In-Memory Rate Limiter untuk Endpoint Autentikasi (Anti Brute-Force)
+const authRateMap = new Map();
+const authRateLimiter = (req, res, next) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+  const now = Date.now();
+  const windowMs = 60 * 1000; // 1 menit
+  const maxAttempts = 20;
+
+  const entry = authRateMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    authRateMap.set(ip, { count: 1, resetAt: now + windowMs });
+    return next();
+  }
+  entry.count += 1;
+  if (entry.count > maxAttempts) {
+    return res.status(429).json({
+      success: false,
+      status: 'error',
+      message: 'Terlalu banyak percobaan autentikasi. Coba lagi dalam 1 menit.'
+    });
+  }
+  return next();
+};
+
+// Bersihkan entri rate limiter kadaluarsa berkala agar tidak memakan RAM
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of authRateMap.entries()) {
+    if (now > v.resetAt) authRateMap.delete(k);
+  }
+}, 5 * 60 * 1000).unref();
+
+// 4. JSON Parser (limit 15mb untuk foto bukti BASTP terkompresi)
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
-// Rute Dasar: Pengecekan server hidup/aktif
+// Health Check
 app.get('/', (req, res) => {
   res.json({
     status: 'success',
@@ -49,16 +93,25 @@ app.get('/', (req, res) => {
   });
 });
 
-// Mendaftarkan Rute-Rute API Resmi Sistem STO
-app.use('/api/auth', authRoutes);               // Autentikasi akun & login
-app.use('/api/tugas', tugasRoutes);             // Tiket pekerjaan lapangan
-app.use('/api/barang', barangRoutes);           // Inventaris & stok gudang
-app.use('/api/permohonan', permohonanRoutes);   // Permohonan material ke gudang
-app.use('/api/odp', odpRoutes);                 // Pemetaan Titik ODP / Jaringan FO
-app.use('/api/telegram', telegramRoutes);       // Integrasi Bot Telegram @sto_pyk_bot
-app.use('/api/tracking', trackingRoutes);       // Pelacakan GPS teknisi
-app.use('/api/laporan', laporanRoutes);         // Berita acara & audit laporan
-app.use('/api/users', userRoutes);              // Verifikasi & manajemen akun pegawai
+// Rute API
+app.use('/api/auth', authRateLimiter, authRoutes);
+app.use('/api/tugas', tugasRoutes);
+app.use('/api/barang', barangRoutes);
+app.use('/api/permohonan', permohonanRoutes);
+app.use('/api/odp', odpRoutes);
+app.use('/api/telegram', telegramRoutes);
+app.use('/api/tracking', trackingRoutes);
+app.use('/api/laporan', laporanRoutes);
+app.use('/api/users', userRoutes);
 
-// Mengekspor objek app agar bisa dijalankan oleh server.js
+// Global Error Handler (Mencegah kebocoran stack trace ke client)
+app.use((err, req, res, _next) => {
+  const statusCode = err?.status || 500;
+  return res.status(statusCode).json({
+    success: false,
+    status: 'error',
+    message: err?.message || 'Terjadi kesalahan internal pada server STO.'
+  });
+});
+
 module.exports = app;

@@ -20,7 +20,7 @@ router.patch('/seri/:sn/status', verifyAuth, requireRole('gudang', 'teknisi', 'p
 router.get('/', verifyAuth, getAllBarang);
 router.post('/', verifyAuth, requireRole('gudang', 'pimpinan'), createBarang);
 router.put('/:id', verifyAuth, requireRole('gudang', 'pimpinan'), updateBarang);
-router.patch('/:id/stok', verifyAuth, requireRole('gudang', 'pimpinan', 'teknisi'), tambahStok);
+router.patch('/:id/stok', verifyAuth, requireRole('gudang', 'pimpinan'), tambahStok);
 router.delete('/:id', verifyAuth, requireRole('gudang', 'pimpinan'), deleteBarang);
 
 module.exports = router;
