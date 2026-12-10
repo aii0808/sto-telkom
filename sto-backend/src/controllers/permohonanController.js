@@ -557,11 +557,16 @@ exports.releasePermohonan = async (req, res) => {
     const rawAlloc = allocationsBody[tid] || allocationsBody[String(tid)];
     const allocatedSn = (typeof rawAlloc === 'object' ? rawAlloc?.sn : rawAlloc) || (targetTugasIds.length === 1 ? fallbackSn : null);
     if (allocatedSn && String(allocatedSn).trim() && String(allocatedSn).trim() !== '-') {
+      const cleanSn = String(allocatedSn).trim().toUpperCase();
       try {
         await supabase
           .from('tugas')
-          .update({ sn_ont: String(allocatedSn).trim().toUpperCase() })
+          .update({ sn_ont: cleanSn })
           .eq('id', tid);
+        await supabase
+          .from('ont_serials')
+          .update({ status: 'Di Perjalanan', tugas_id: tid, updated_at: new Date().toISOString() })
+          .eq('sn', cleanSn);
       } catch (snErr) {
         console.warn(`[releasePermohonan] Gagal simpan sn_ont pada tugas #${tid}:`, snErr.message);
       }

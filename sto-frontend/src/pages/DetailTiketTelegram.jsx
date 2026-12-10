@@ -56,12 +56,7 @@ export default function DetailTiketTelegram() {
   const [isAuthChecking, setIsAuthChecking] = useState(true);
 
   useEffect(() => {
-    let sessionUser = null;
-    try {
-      const savedUser = sessionStorage.getItem('sto_active_user');
-      sessionUser = savedUser ? JSON.parse(savedUser) : null;
-    } catch {}
-    if (!sessionUser && !currentUser) {
+    if (!currentUser || !currentUser.id || !currentUser.role || !currentUser.token) {
       sessionStorage.setItem('sto_redirect_after_login', `/tiket/${id}`);
       navigate(`/login?redirect=/tiket/${id}`, { replace: true });
       return;
@@ -73,19 +68,12 @@ export default function DetailTiketTelegram() {
   const ticketId = parseInt(id, 10);
   const task = tugas.find(t => Number(t.id) === ticketId) || null;
 
-  // Cari acuan data ODP
+  // Cari acuan data ODP real dari database
   const targetOdp = task
     ? (odp.find(o =>
         Number(o.id) === Number(task.odp_id) ||
         (task.odp_kode && o.kode_odp?.toUpperCase() === String(task.odp_kode).toUpperCase())
-      ) || odp[0] || {
-        id: 1,
-        kode_odp: 'ODP-PYK-FA/001',
-        nama_lokasi: 'Jl. Soekarno Hatta (Depan STO)',
-        kapasitas_port: 8,
-        port_terpakai: 6,
-        status: 'Tersedia'
-      })
+      ) || null)
     : null;
 
   // State Modals
@@ -93,13 +81,8 @@ export default function DetailTiketTelegram() {
   const [showClosingModal, setShowClosingModal] = useState(false);
   const [showBastpModal, setShowBastpModal] = useState(false);
 
-  // Fase 2: Form Request Material (Dari Katalog 20 Item Material STO Payakumbuh)
-  const [materialList, setMaterialList] = useState([
-    { id: 1, nama_barang: 'Kabel FO Dropcore 1-Core 150M', jumlah_minta: 150, satuan: 'meter' },
-    { id: 3, nama_barang: 'Modem ONT ZTE F670L Dual Band Gigabit', jumlah_minta: 1, satuan: 'unit' },
-    { id: 5, nama_barang: 'Roset Optik 1-Port + Adapter SC/UPC', jumlah_minta: 1, satuan: 'pcs' },
-    { id: 7, nama_barang: 'Patchcord SC/UPC - SC/UPC 2M', jumlah_minta: 1, satuan: 'pcs' }
-  ]);
+  // Fase 2: Form Request Material (100% dari katalog barang real Supabase)
+  const [materialList, setMaterialList] = useState([]);
   const [selectedCatalogItem, setSelectedCatalogItem] = useState('');
   const [selectedQty, setSelectedQty] = useState(1);
   const [requestSent, setRequestSent] = useState(false);
@@ -142,7 +125,7 @@ export default function DetailTiketTelegram() {
   const [isLocating, setIsLocating] = useState(false);
 
   // Fase 5: Closing Data
-  const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || -18.5);
+  const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || '');
   const [customerSignature, setCustomerSignature] = useState(null);
   const [fotoOnt, setFotoOnt] = useState(null);
   const [isSubmittingClose, setIsSubmittingClose] = useState(false);

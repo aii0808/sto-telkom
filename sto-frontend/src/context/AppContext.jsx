@@ -864,6 +864,25 @@ export function AppProvider({ children }) {
         // Tetap gunakan state lokal odp
       }
 
+      // 7b. Ambil data Audit Serial Number ONT realtime dari Supabase (jika tabel ont_serials tersedia)
+      try {
+        const { data: resOntData, error: ontErr } = await supabase
+          .from('ont_serials')
+          .select('*')
+          .order('id', { ascending: false });
+        if (fetchSeq !== fetchSeqRef.current) {
+          return;
+        }
+        if (!ontErr && Array.isArray(resOntData)) {
+          setOntSerials(resOntData);
+          try {
+            localStorage.setItem('sto_ont_serials', JSON.stringify(resOntData));
+          } catch {}
+        }
+      } catch {
+        // Fallback cache lokal jika tabel ont_serials belum dimigrasi
+      }
+
       // 8. Hapus cache pelanggan dummy lama (state pelanggan kini diturunkan 100% murni dari tabel tugas)
       try {
         localStorage.removeItem('sto_pelanggan');
@@ -1402,6 +1421,35 @@ export function AppProvider({ children }) {
           } else if (payload.eventType === 'DELETE') {
             const delId = Number(payload.old?.id);
             if (delId) setDetailPermohonan((prev) => prev.filter(d => Number(d.id) !== delId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ont_serials' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const n = payload.new;
+            setOntSerials((prev) => {
+              const next = [n, ...prev.filter(s => s.sn !== n.sn && Number(s.id) !== Number(n.id))];
+              try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
+              return next;
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            const n = payload.new;
+            setOntSerials((prev) => {
+              const next = prev.map(s => (s.sn === n.sn || Number(s.id) === Number(n.id)) ? { ...s, ...n } : s);
+              try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
+              return next;
+            });
+          } else if (payload.eventType === 'DELETE') {
+            const delId = Number(payload.old?.id);
+            const delSn = payload.old?.sn;
+            setOntSerials((prev) => {
+              const next = prev.filter(s => (delId ? Number(s.id) !== delId : true) && (delSn ? s.sn !== delSn : true));
+              try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
+              return next;
+            });
           }
         }
       )
@@ -2501,12 +2549,25 @@ export function AppProvider({ children }) {
         throw releaseErr;
       }
 
-      // Persistensikan SN ONT yang dialokasikan gudang langsung ke setiap tiket tugas di Supabase
+      // Persistensikan SN ONT yang dialokasikan gudang langsung ke setiap tiket tugas & ont_serials di Supabase
       for (const tid of targetTugasIds) {
         const alloc = allocations[tid];
         const allocatedSn = (typeof alloc === 'object' ? alloc?.sn : alloc) || defaultSn;
         if (allocatedSn) {
-          await supabase.from('tugas').update({ sn_ont: allocatedSn }).eq('id', tid);
+          const cleanSn = String(allocatedSn).trim().toUpperCase();
+          await supabase.from('tugas').update({ sn_ont: cleanSn }).eq('id', tid);
+          try {
+            const taskObj = tugas.find(t => Number(t.id) === Number(tid));
+            await supabase
+              .from('ont_serials')
+              .update({
+                status: 'Di Perjalanan',
+                tugas_id: tid,
+                pelanggan: taskObj?.pelanggan_nama || 'Pelanggan STO',
+                updated_at: new Date().toISOString()
+              })
+              .eq('sn', cleanSn);
+          } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
         }
       }
 
@@ -2630,7 +2691,24 @@ export function AppProvider({ children }) {
         srvOdpUpdated = res.data?.data?.odp_updated || null;
         srvReturnedBarang = Array.isArray(res.data?.data?.returned_barang) ? res.data.data.returned_barang : [];
         const srv = res.data?.data?.tugas || res.data?.data || {};
-        persistedFields = {
+        // Update status SN ONT menjadi Terpasang di Supabase (ont_serials)
+      if (snOnt && String(snOnt).trim() && String(snOnt).trim() !== '-') {
+        try {
+          await supabase
+            .from('ont_serials')
+            .update({
+              status: 'Terpasang',
+              tugas_id: parsedTugasId,
+              pelanggan: pelangganNama || 'Pelanggan STO',
+              lokasi: lokasiAlamat || 'Payakumbuh',
+              bastp_no: bastpData.nomor_bastp,
+              updated_at: new Date().toISOString()
+            })
+            .eq('sn', String(snOnt).trim().toUpperCase());
+        } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
+      }
+
+      persistedFields = {
           foto_bukti: srv.foto_bukti || persistedFields.foto_bukti,
           foto_sn: srv.foto_sn || persistedFields.foto_sn,
           foto_opm: srv.foto_opm || persistedFields.foto_opm,
@@ -2789,6 +2867,23 @@ export function AppProvider({ children }) {
         if (updOdp) {
           srvOdpUpdated = { ...updOdp, alamat: updOdp.alamat || updOdp.nama_lokasi, nama_lokasi: updOdp.nama_lokasi || updOdp.alamat };
         }
+      }
+
+      // Update status SN ONT menjadi Terpasang di Supabase (ont_serials)
+      if (snOnt && String(snOnt).trim() && String(snOnt).trim() !== '-') {
+        try {
+          await supabase
+            .from('ont_serials')
+            .update({
+              status: 'Terpasang',
+              tugas_id: parsedTugasId,
+              pelanggan: pelangganNama || 'Pelanggan STO',
+              lokasi: lokasiAlamat || 'Payakumbuh',
+              bastp_no: bastpData.nomor_bastp,
+              updated_at: new Date().toISOString()
+            })
+            .eq('sn', String(snOnt).trim().toUpperCase());
+        } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
       }
 
       persistedFields = {
@@ -3118,8 +3213,17 @@ export function AppProvider({ children }) {
 
     setBarang(prev => prev.filter(b => Number(b.id) !== parsedId));
 
-    // Bersihkan SN audit jika item yang dihapus memiliki nomor seri / ONT
+    // Bersihkan SN audit jika item yang dihapus memiliki nomor seri / ONT (baik di Supabase maupun state lokal)
     if (targetItem?.nama_barang) {
+      if (isSupabaseConfigured()) {
+        try {
+          await supabase
+            .from('ont_serials')
+            .delete()
+            .ilike('model', targetItem.nama_barang)
+            .in('status', ['Di Gudang', 'Tersedia']);
+        } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
+      }
       setOntSerials(prev => {
         const next = prev.filter(s => s.model?.toLowerCase() !== targetItem.nama_barang?.toLowerCase());
         try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
@@ -3133,9 +3237,26 @@ export function AppProvider({ children }) {
     showToast("Barang dihapus dari inventaris gudang!", "info");
   }, [barang, showToast, broadcastLiveSignal]);
 
-  // Manajemen Serial Number ONT Realtime
-  const addOntSerials = useCallback((entries) => {
+  // Manajemen Serial Number ONT Realtime (Sinkron 2 arah Supabase ont_serials + Broadcast)
+  const addOntSerials = useCallback(async (entries) => {
     if (!Array.isArray(entries) || entries.length === 0) return;
+    if (isSupabaseConfigured()) {
+      try {
+        const rows = entries
+          .filter(e => e && e.sn)
+          .map(e => ({
+            sn: String(e.sn).trim().toUpperCase(),
+            barang_id: e.barang_id ? Number(e.barang_id) : null,
+            model: e.model || 'Modem ONT Gudang STO',
+            status: e.status || 'Di Gudang',
+            lokasi: e.lokasi || 'Rak Logistik Sentral STO Payakumbuh',
+            tugas_id: e.tugas_id ? Number(e.tugas_id) : null
+          }));
+        if (rows.length > 0) {
+          await supabase.from('ont_serials').upsert(rows, { onConflict: 'sn', ignoreDuplicates: true });
+        }
+      } catch { /* fallback cache lokal jika tabel ont_serials belum dimigrasi */ }
+    }
     setOntSerials(prev => {
       const next = [...entries, ...prev.filter(p => !entries.some(n => n.sn === p.sn))];
       try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
@@ -3144,14 +3265,20 @@ export function AppProvider({ children }) {
     broadcastLiveSignal('ont_serials_sync', entries);
   }, [broadcastLiveSignal]);
 
-  const deleteOntSerial = useCallback((sn) => {
+  const deleteOntSerial = useCallback(async (sn) => {
     if (!sn) return;
+    const cleanSn = String(sn).trim().toUpperCase();
+    if (isSupabaseConfigured()) {
+      try {
+        await supabase.from('ont_serials').delete().eq('sn', cleanSn);
+      } catch { /* abaikan */ }
+    }
     setOntSerials(prev => {
-      const next = prev.filter(s => s.sn !== sn);
+      const next = prev.filter(s => s.sn !== sn && s.sn !== cleanSn);
       try { localStorage.setItem('sto_ont_serials', JSON.stringify(next)); } catch {}
       return next;
     });
-    broadcastLiveSignal('ont_serial_deleted', { sn });
+    broadcastLiveSignal('ont_serial_deleted', { sn: cleanSn });
   }, [broadcastLiveSignal]);
 
   // CRUD Penugasan / Tiket (Tugas)

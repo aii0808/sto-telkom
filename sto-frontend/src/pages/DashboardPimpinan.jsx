@@ -204,15 +204,9 @@ function DashboardPimpinan() {
     sidebarCollapsed
   } = useApp();
 
-  // Proteksi sesi pimpinan (hanya dari currentUser / sessionStorage['sto_active_user'])
+  // Proteksi sesi pimpinan terverifikasi
   useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem('sto_active_user');
-      const user = currentUser || (raw ? JSON.parse(raw) : null);
-      if (!user || user?.role !== 'pimpinan') {
-        navigate('/login', { replace: true });
-      }
-    } catch {
+    if (!currentUser || !currentUser.token || currentUser.role !== 'pimpinan') {
       navigate('/login', { replace: true });
     }
   }, [currentUser, navigate]);

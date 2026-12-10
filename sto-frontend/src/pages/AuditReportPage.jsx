@@ -70,15 +70,9 @@ export default function AuditReportPage() {
     sidebarCollapsed
   } = useApp();
 
-  // Route Guard: Laporan Audit Formal Khusus Hak Akses Pimpinan
+  // Route Guard: Laporan Audit Formal Khusus Hak Akses Pimpinan Terverifikasi
   useEffect(() => {
-    try {
-      const stored = sessionStorage.getItem('sto_active_user');
-      const user = currentUser || (stored ? JSON.parse(stored) : null);
-      if (!user || user?.role !== 'pimpinan') {
-        navigate('/login', { replace: true });
-      }
-    } catch {
+    if (!currentUser || !currentUser.token || currentUser.role !== 'pimpinan') {
       navigate('/login', { replace: true });
     }
   }, [navigate, currentUser]);

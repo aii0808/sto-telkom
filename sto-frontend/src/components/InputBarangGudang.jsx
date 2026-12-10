@@ -230,33 +230,33 @@ export default function InputBarangGudang() {
       };
 
       // 1. Simpan ke database via addBarang AppContext
-      await addBarang(newItem);
+      const savedBarang = await addBarang(newItem);
 
-      // 2. Jika item ONT dan ada serial numbers, simpan ke database serial
+      // 2. Jika item ONT dan ada serial numbers, simpan ke database serial (Supabase + Backend)
       if (isOntItem && serialNumbers.length > 0) {
         try {
           await api.post('/barang/seri', {
             model: finalNama,
+            barang_id: savedBarang?.id || null,
             serial_numbers: serialNumbers
           });
         } catch (err) {
           console.warn('[InputBarang] Backend seri notice:', err.message);
         }
 
-        const existingSnStorage = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
         const now = new Date().toLocaleString('id-ID');
         const newEntries = serialNumbers.map((sn, idx) => ({
           id: Date.now() + idx,
           sn,
+          barang_id: savedBarang?.id || null,
           model: finalNama,
           status: 'Di Gudang',
           lokasi: 'Rak Logistik Sentral STO Payakumbuh',
           tugas_id: null,
           waktu: now
         }));
-        localStorage.setItem('sto_ont_serials', JSON.stringify([...newEntries, ...existingSnStorage]));
         if (typeof addOntSerials === 'function') {
-          addOntSerials(newEntries);
+          await addOntSerials(newEntries);
         }
       }
 

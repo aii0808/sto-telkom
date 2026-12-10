@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Package, Plus, Trash2, X, CheckSquare, Square, ShieldAlert, Layers } from 'lucide-react';
-import api from '../api/axiosInstance';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -15,7 +14,7 @@ function RequestBarangModal({ tugasId, onClose, onSuccess }) {
     showToast
   } = useApp();
 
-  const [barangList, setBarangList] = useState(localBarang || []);
+  const barangList = Array.isArray(localBarang) ? localBarang : [];
   const [selectedBarang, setSelectedBarang] = useState('');
   const [jumlah, setJumlah] = useState('1');
   const [keranjang, setKeranjang] = useState([]);
@@ -41,22 +40,6 @@ function RequestBarangModal({ tugasId, onClose, onSuccess }) {
     ? [myActiveTasks[0].id]
     : [];
   const [selectedTaskIds, setSelectedTaskIds] = useState(initialTaskIds);
-
-  useEffect(() => {
-    // Fallback to localBarang
-    if (localBarang && localBarang.length > 0) {
-      setBarangList(localBarang);
-    }
-
-    // Try API
-    api.get('/barang')
-      .then((res) => {
-        if (res.data?.barang && res.data.barang.length > 0) {
-          setBarangList(res.data.barang);
-        }
-      })
-      .catch(() => {});
-  }, [localBarang]);
 
   const toggleTaskSelection = (id) => {
     const numId = Number(id);

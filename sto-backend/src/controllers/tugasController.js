@@ -997,6 +997,23 @@ exports.closeTugas = async (req, res) => {
     updatedOdp = resolvedOdpRow;
   }
 
+  // 3b. Sinkronkan status SN ONT menjadi Terpasang di tabel ont_serials
+  if (sn && sn !== '-') {
+    try {
+      await supabase
+        .from('ont_serials')
+        .update({
+          status: 'Terpasang',
+          tugas_id: parsedId,
+          pelanggan: pelanggan_nama || existingTugas?.pelanggan_nama || 'Pelanggan STO',
+          lokasi: existingTugas?.lokasi || 'Payakumbuh',
+          bastp_no: bastpNo,
+          updated_at: new Date().toISOString()
+        })
+        .eq('sn', sn);
+    } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
+  }
+
   // 4. Dispatch notifikasi ringkasan BASTP digital ke Grup Pimpinan di Telegram
   let tgResult = { success: false };
   try {
