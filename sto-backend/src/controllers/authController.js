@@ -2,7 +2,10 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const supabase = require('../config/supabaseClient');
 const { successResponse, errorResponse } = require('../utils/responseHelper');
+const { signSessionToken, verifySessionToken } = require('../utils/authToken');
 const telegramService = require('../services/telegramService');
+
+const CORPORATE_AUTH_CODE = process.env.STO_CORPORATE_TOKEN || 'STO-PYK-2026';
 
 /**
  * Helper Verifikasi Password Fleksibel:
@@ -103,22 +106,64 @@ exports.login = async (req, res) => {
     username_telegram: user.username_telegram || null,
   };
 
-  return successResponse(res, 200, 'Login berhasil', { user: userData }, { user: userData });
+  const sessionToken = signSessionToken(userData);
+  const responseUser = { ...userData, token: sessionToken };
+
+  return successResponse(
+    res,
+    200,
+    'Login berhasil',
+    { user: responseUser, token: sessionToken },
+    { user: responseUser, token: sessionToken }
+  );
+};
+
+// 1b. Endpoint Verifikasi Sesi Aktif (/api/auth/me)
+exports.getMe = async (req, res) => {
+  if (!req.user) {
+    return errorResponse(res, 401, 'Sesi tidak valid');
+  }
+  return successResponse(res, 200, 'Sesi terverifikasi', { user: req.user }, { user: req.user });
 };
 
 // 2. Endpoint Pendaftaran Akun Baru (Password Otomatis Di-hash Bcrypt)
 exports.register = async (req, res) => {
-  const { nama_lengkap, email, password, role, status_verifikasi } = req.body;
+  const { nama_lengkap, email, password, role, status_verifikasi, kode_otorisasi } = req.body;
 
   if (!nama_lengkap || !email || !password) {
     return errorResponse(res, 400, 'Nama lengkap, email, dan password wajib diisi');
   }
 
+  // Cek apakah pemanggil adalah Pimpinan terautentikasi (untuk tambah pegawai dari panel Pimpinan)
+  let callerIsPimpinan = false;
+  try {
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer) {
+      const verified = verifySessionToken(bearer);
+      if (verified.valid && verified.payload?.role === 'pimpinan') {
+        callerIsPimpinan = true;
+      }
+    }
+  } catch { /* fallback */ }
+
   const cleanEmail = String(email).toLowerCase().trim();
-  const validRole = ['pimpinan', 'teknisi', 'gudang'].includes(role) ? role : 'teknisi';
-  const validStatus = ['Verified', 'Pending Approval'].includes(status_verifikasi)
-    ? status_verifikasi
-    : 'Verified';
+  // Registrasi publik HANYA boleh membuat akun teknisi; hanya Pimpinan yang bisa membuat role pimpinan/gudang
+  const validRole = callerIsPimpinan && ['pimpinan', 'teknisi', 'gudang'].includes(role)
+    ? role
+    : 'teknisi';
+
+  let validStatus = 'Pending Approval';
+  if (callerIsPimpinan) {
+    validStatus = ['Verified', 'Pending Approval'].includes(status_verifikasi)
+      ? status_verifikasi
+      : 'Verified';
+  } else {
+    const cleanCode = String(kode_otorisasi || '').trim().toUpperCase();
+    validStatus = cleanCode && cleanCode === CORPORATE_AUTH_CODE.toUpperCase()
+      ? 'Verified'
+      : 'Pending Approval';
+  }
 
   // Cek apakah email sudah terdaftar
   const { data: existingUser } = await supabase
@@ -202,6 +247,11 @@ exports.magicLogin = async (req, res) => {
     return errorResponse(res, 404, 'Token akses tidak valid atau tidak ditemukan di database');
   }
 
+  // Cek apakah token sudah pernah dipakai (anti-replay)
+  if (tokenRecord.is_used === true) {
+    return errorResponse(res, 410, 'Token akses ini sudah pernah digunakan. Silakan minta tautan baru di Telegram.');
+  }
+
   // Cek masa berlaku token
   const now = new Date();
   const expiredAt = new Date(tokenRecord.expired_at);
@@ -217,7 +267,7 @@ exports.magicLogin = async (req, res) => {
 
   const { data: user, error: errUser } = await supabase
     .from('users')
-    .select('id, nama_lengkap, role, email, telegram_chat_id, username_telegram')
+    .select('id, nama_lengkap, role, email, status_verifikasi, telegram_chat_id, username_telegram')
     .eq('id', targetUserId)
     .single();
 
@@ -225,16 +275,29 @@ exports.magicLogin = async (req, res) => {
     return errorResponse(res, 404, 'Akun teknisi terkait token ini tidak ditemukan di database.');
   }
 
-  const finalUser = user;
+  const verifStatus = String(user.status_verifikasi || 'Verified').toLowerCase().trim();
+  if (verifStatus === 'pending approval' || verifStatus === 'rejected' || verifStatus === 'ditolak') {
+    return errorResponse(res, 403, 'Akun teknisi belum terverifikasi atau telah dinonaktifkan.');
+  }
 
-  // 3. Tandai token sudah digunakan
-  try {
-    await supabase.from('auth_tokens').update({ is_used: true }).eq('id', tokenRecord.id);
-  } catch { /* fallback */ }
+  // 3. Tandai token sudah digunakan secara atomik
+  const { data: markedRows } = await supabase
+    .from('auth_tokens')
+    .update({ is_used: true })
+    .eq('id', tokenRecord.id)
+    .eq('is_used', false)
+    .select('id');
+
+  if (Array.isArray(markedRows) && markedRows.length === 0) {
+    return errorResponse(res, 410, 'Token akses ini sudah pernah digunakan.');
+  }
+
+  const sessionToken = signSessionToken(user);
+  const finalUser = { ...user, token: sessionToken };
 
   return successResponse(res, 200, 'Magic link valid! Sesi teknisi berhasil diaktifkan.', {
     user: finalUser,
     tugas_id: tokenRecord.tugas_id,
-    token: tokenRecord.token
+    token: sessionToken
   });
 };

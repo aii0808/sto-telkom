@@ -18,7 +18,6 @@ import ParticleBackground from '../components/ParticleBackground';
 import BrandLogo from '../components/BrandLogo';
 import api from '../api/axiosInstance';
 import supabase, { isSupabaseConfigured } from '../api/supabaseClient';
-import { initialUsers } from '../data/seedData';
 import { useTheme } from '../context/ThemeContext';
 import { useApp } from '../context/AppContext';
 
@@ -43,27 +42,23 @@ export default function Login({ onTriggerSplash }) {
   const [particleColor, setParticleColor] = useState('burgundy');
 
   const { toggleTheme, isDark } = useTheme();
-  const { users, currentUser, setCurrentUser, addUser, showToast } = useApp();
+  const { currentUser, establishSession, addUser, showToast } = useApp();
   const navigate = useNavigate();
 
-  // Auto-redirect jika pengguna SUDAH login di tab sesi aktif ini
+  // Auto-redirect jika pengguna SUDAH login dengan sesi terverifikasi di tab aktif ini
   useEffect(() => {
-    try {
-      const s = sessionStorage.getItem('sto_active_user');
-      const activeUser = currentUser || (s ? JSON.parse(s) : null);
-      if (activeUser && activeUser.role) {
-        const dest =
-          activeUser.role === 'teknisi'
-            ? '/dashboard-teknisi'
-            : activeUser.role === 'gudang'
-            ? '/dashboard-gudang'
-            : '/dashboard-pimpinan';
-        navigate(dest, { replace: true });
-      }
-    } catch {}
+    if (currentUser && currentUser.id && currentUser.role && currentUser.token) {
+      const dest =
+        currentUser.role === 'teknisi'
+          ? '/dashboard-teknisi'
+          : currentUser.role === 'gudang'
+          ? '/dashboard-gudang'
+          : '/dashboard-pimpinan';
+      navigate(dest, { replace: true });
+    }
   }, [currentUser, navigate]);
 
-  // Handle Automatic Role-Based Login via Backend Controller, Memori Lokal & Live Supabase
+  // Handle Automatic Role-Based Login via Backend Controller (utama) & Supabase RPC SECURITY DEFINER (fallback)
   const handleLogin = async (e) => {
     e?.preventDefault();
     setError('');
@@ -75,59 +70,23 @@ export default function Login({ onTriggerSplash }) {
       const cleanPassword = (password || '').trim();
 
       if (!cleanInput || !cleanPassword) {
-        setError('Email/Username dan kata sandi wajib diisi.');
+        setError('Email dan kata sandi wajib diisi.');
         setLoading(false);
         return;
       }
 
-      // 1. Verifikasi Akun di Memori Lokal atau initialUsers
-      let localFound = (users || []).find((u) => {
-        const uEmail = (u.email || '').toLowerCase().trim();
-        const uName = (u.nama_lengkap || '').toLowerCase().trim();
-        const uRole = (u.role || '').toLowerCase().trim();
-        return uEmail === cleanInput || uName === cleanInput || uRole === cleanInput;
-      });
-
-      if (!localFound && Array.isArray(initialUsers)) {
-        localFound = initialUsers.find((u) => {
-          const uEmail = (u.email || '').toLowerCase().trim();
-          const uName = (u.nama_lengkap || '').toLowerCase().trim();
-          const uRole = (u.role || '').toLowerCase().trim();
-          return uEmail === cleanInput || uName === cleanInput || uRole === cleanInput;
-        });
-      }
-
-      // 2. Query Supabase jika belum ditemukan di lokal
-      if (!localFound && isSupabaseConfigured()) {
-        try {
-          const { data: sbUsers } = await supabase.from('users').select('*');
-          if (Array.isArray(sbUsers) && sbUsers.length > 0) {
-            localFound = sbUsers.find((u) => {
-              const uEmail = (u.email || '').toLowerCase().trim();
-              const uName = (u.nama_lengkap || '').toLowerCase().trim();
-              const uRole = (u.role || '').toLowerCase().trim();
-              return uEmail === cleanInput || uName === cleanInput || uRole === cleanInput;
-            });
-            if (localFound) {
-              setUsers(prev => [localFound, ...(prev || []).filter(u => String(u.id) !== String(localFound.id))]);
-            }
-          }
-        } catch {}
-      }
-
-      // 3. Verifikasi Password: Prioritaskan Backend Express saat online, fallback ketat ke kecocokan userPw akun terkait
+      // 1. Jalur Utama: Verifikasi melalui Backend Express API (mengembalikan signed JWT-HMAC token)
       let backendOffline = false;
       try {
         const response = await api.post('/auth/login', {
-          email: localFound?.email || cleanInput,
+          email: cleanInput,
           password: cleanPassword
-        }, { timeout: 1500 });
+        }, { timeout: 3000 });
 
         if (response.data?.success && (response.data?.data?.user || response.data?.user)) {
-          loggedInUser = response.data?.data?.user || response.data?.user;
-          if (!loggedInUser.status_verifikasi && localFound?.status_verifikasi) {
-            loggedInUser = { ...loggedInUser, status_verifikasi: localFound.status_verifikasi };
-          }
+          const srvUser = response.data?.data?.user || response.data?.user;
+          const srvToken = response.data?.data?.token || response.data?.token || srvUser?.token;
+          loggedInUser = { ...srvUser, token: srvToken };
         }
       } catch (backendErr) {
         if (backendErr?.response) {
@@ -138,8 +97,13 @@ export default function Login({ onTriggerSplash }) {
             setLoading(false);
             return;
           }
+          if (status === 403) {
+            setError(msg || 'Akun Anda belum terverifikasi atau telah ditolak oleh Pimpinan.');
+            setLoading(false);
+            return;
+          }
           if (status === 404) {
-            setError(msg || 'Akun tidak ditemukan di sistem STO.');
+            setError(msg || 'Akun dengan email tersebut belum terdaftar di sistem STO.');
             setLoading(false);
             return;
           }
@@ -150,19 +114,57 @@ export default function Login({ onTriggerSplash }) {
         backendOffline = true;
       }
 
-      if (!loggedInUser && backendOffline && localFound) {
-        const userPw = String(localFound.password || '').trim();
-        if (userPw && userPw === cleanPassword) {
-          loggedInUser = localFound;
-        } else {
-          setError('Kata sandi yang Anda masukkan salah!');
+      // 2. Fallback Aman (Saat Backend Express Offline): Supabase SECURITY DEFINER RPC `login_sto_user`
+      if (!loggedInUser && backendOffline && isSupabaseConfigured()) {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('login_sto_user', {
+          p_email: cleanInput,
+          p_password: cleanPassword
+        });
+
+        if (!rpcErr && rpcRes) {
+          if (rpcRes.success && rpcRes.user && rpcRes.token) {
+            loggedInUser = { ...rpcRes.user, token: rpcRes.token };
+          } else {
+            setError(rpcRes.message || 'Email atau kata sandi salah.');
+            setLoading(false);
+            return;
+          }
+        } else if (rpcErr && (rpcErr.code === 'PGRST202' || /Could not find the function/i.test(String(rpcErr.message || '')))) {
+          // 3. Kompatibilitas sementara sebelum SQL RPC dipasang di Supabase Cloud:
+          // Query 1 baris email saja (bukan select all users), cocokkan password persis, dan segera hapus password dari objek sesi
+          const { data: singleUser, error: queryErr } = await supabase
+            .from('users')
+            .select('id, nama_lengkap, email, role, status_verifikasi, password, telegram_chat_id, username_telegram')
+            .ilike('email', cleanInput)
+            .maybeSingle();
+
+          if (queryErr || !singleUser) {
+            setError('Akun dengan email tersebut belum terdaftar di sistem STO.');
+            setLoading(false);
+            return;
+          }
+
+          const storedPw = String(singleUser.password || '').trim();
+          if (!storedPw || storedPw !== cleanPassword) {
+            setError('Kata sandi yang Anda masukkan salah!');
+            setLoading(false);
+            return;
+          }
+
+          const { password: _pw, ...safeUser } = singleUser;
+          const fallbackToken = (typeof crypto !== 'undefined' && crypto.randomUUID)
+            ? `sto_sb_${crypto.randomUUID().replace(/-/g, '')}`
+            : `sto_sb_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`;
+          loggedInUser = { ...safeUser, token: fallbackToken };
+        } else if (rpcErr) {
+          setError(rpcErr.message || 'Gagal menghubungi layanan autentikasi database.');
           setLoading(false);
           return;
         }
       }
 
-      if (!loggedInUser) {
-        setError('Akun dengan email/username tersebut belum terdaftar di sistem STO.');
+      if (!loggedInUser || !loggedInUser.token) {
+        setError('Gagal memverifikasi akun. Periksa kembali email dan kata sandi Anda.');
         setLoading(false);
         return;
       }
@@ -180,23 +182,26 @@ export default function Login({ onTriggerSplash }) {
         return;
       }
 
-      // 4. Save Session & Auto Route by Database Role (per-tab via sessionStorage)
-      sessionStorage.setItem('sto_active_user', JSON.stringify(loggedInUser));
-      sessionStorage.setItem('sto_splash_seen', 'true');
-      setCurrentUser(loggedInUser);
+      // 4. Aktifkan sesi terverifikasi di AppContext & arahkan sesuai role database
+      const ok = establishSession(loggedInUser);
+      if (!ok) {
+        setError('Peran akun tidak valid di sistem STO.');
+        setLoading(false);
+        return;
+      }
 
       // Bersihkan tab historis sesi tab ini agar saat pertama login SELALU membuka Dashboard utama
       sessionStorage.removeItem('sto_active_tab_pimpinan');
       sessionStorage.removeItem('sto_active_tab_teknisi');
       sessionStorage.removeItem('sto_active_tab_gudang');
 
-      showToast(`Selamat datang, ${loggedInUser.nama_lengkap}! Masuk sebagai ${loggedInUser.role.toUpperCase()}`, 'success');
+      showToast(`Selamat datang, ${loggedInUser.nama_lengkap}! Masuk sebagai ${String(loggedInUser.role).toUpperCase()}`, 'success');
 
       // Validasi redirect dari Link Pesan Bot Telegram (/tiket/:id)
       const searchParams = new URLSearchParams(window.location.search);
       const redirectUrl = searchParams.get('redirect') || sessionStorage.getItem('sto_redirect_after_login');
 
-      if (redirectUrl) {
+      if (redirectUrl && redirectUrl.startsWith('/')) {
         sessionStorage.removeItem('sto_redirect_after_login');
         navigate(redirectUrl, { replace: true });
         return;
@@ -209,7 +214,7 @@ export default function Login({ onTriggerSplash }) {
       } else if (loggedInUser.role === 'gudang') {
         navigate('/dashboard-gudang', { replace: true });
       } else {
-        navigate('/dashboard-pimpinan', { replace: true });
+        navigate('/login', { replace: true });
       }
     } catch (err) {
       setError('Terjadi kendala saat memproses login. Silakan coba lagi.');
@@ -229,32 +234,27 @@ export default function Login({ onTriggerSplash }) {
       return;
     }
 
+    if (regPassword.trim().length < 6) {
+      setError('Kata sandi minimal 6 karakter.');
+      return;
+    }
+
     setLoading(true);
 
     try {
-      // Check existing email
-      const existing = users.find(u => u.email?.toLowerCase().trim() === regEmail.toLowerCase().trim());
-      if (existing) {
-        setError('Email ini sudah terdaftar. Silakan gunakan email lain atau langsung masuk.');
-        setLoading(false);
-        return;
-      }
-
-      const isTokenValid = regToken.trim().toUpperCase() === 'STO-PYK-2026';
-
       const created = await addUser({
         nama_lengkap: regNama.trim(),
         email: regEmail.toLowerCase().trim(),
         password: regPassword,
         role: regRole, // Strictly Teknisi Lapangan! Pimpinan & Gudang are managed internally
-        status_verifikasi: isTokenValid ? 'Verified' : 'Pending Approval',
-        kode_otorisasi: regToken.trim() || '-'
+        kode_otorisasi: regToken.trim()
       });
 
-      if (isTokenValid) {
+      const isVerified = String(created?.status_verifikasi || '').toLowerCase() === 'verified';
+      if (isVerified) {
         showToast(`Pendaftaran berhasil dengan Kode Otorisasi Korporat! Akun Teknisi ${created.nama_lengkap} langsung aktif.`, 'success');
         setEmail(regEmail);
-        setPassword(regPassword);
+        setPassword('');
         setAuthMode('login');
       } else {
         showToast(`Pendaftaran diajukan! Akun Anda sedang menunggu persetujuan Pimpinan STO Payakumbuh.`, 'info');
@@ -262,7 +262,7 @@ export default function Login({ onTriggerSplash }) {
         setError('Pendaftaran berhasil! Akun Anda berstatus "Pending Approval" dan memerlukan persetujuan dari Pimpinan STO sebelum dapat login.');
       }
     } catch (err) {
-      setError('Gagal mendaftarkan akun. Silakan periksa koneksi data.');
+      setError(err?.message || 'Gagal mendaftarkan akun. Silakan periksa koneksi data.');
       console.error(err);
     } finally {
       setLoading(false);

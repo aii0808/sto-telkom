@@ -1,0 +1,364 @@
+-- =========================================================================
+-- STO TELKOM AKSES PAYAKUMBUH — SECURITY RLS, RPC AUTH & SCHEMA MIGRATION
+-- Jalankan seluruh skrip ini di Supabase SQL Editor (Project Dashboard -> SQL Editor)
+-- Aman dijalankan berulang kali (Idempotent).
+-- =========================================================================
+
+-- 0. Aktifkan ekstensi pgcrypto untuk verifikasi Bcrypt/SHA256 & token acak kriptografis
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- =========================================================================
+-- 1. PENYELARASAN KOLOM SCHEMA (BASTP, TIMESTAMP REAL, ODP, BATCH PERMOHONAN)
+-- =========================================================================
+
+-- 1a. Tabel users
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS status_verifikasi VARCHAR(40) DEFAULT 'Verified';
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64);
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS username_telegram VARCHAR(100);
+
+-- 1b. Tabel tugas (Timestamp akurat, BASTP & rekonsiliasi kelebihan material)
+ALTER TABLE public.tugas ALTER COLUMN teknisi_id DROP NOT NULL;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS odp_id BIGINT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS telegram_message_id VARCHAR(64);
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS broadcast_status VARCHAR(30) DEFAULT 'sent';
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS foto_sn TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS foto_opm TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS foto_rumah TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS foto_sisa TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS sn_ont VARCHAR(100);
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS redaman_dbm DECIMAL(6, 2);
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS port_odp VARCHAR(20);
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS catatan_selesai TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS waktu_selesai TIMESTAMP WITH TIME ZONE;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS reconciliation JSONB;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS kelebihan_material JSONB;
+
+-- 1c. Tabel permohonan (Dukung batch multi-pelanggan & alokasi SN ONT)
+ALTER TABLE public.permohonan ADD COLUMN IF NOT EXISTS tugas_ids BIGINT[];
+ALTER TABLE public.permohonan ADD COLUMN IF NOT EXISTS catatan_teknisi TEXT;
+ALTER TABLE public.permohonan ADD COLUMN IF NOT EXISTS catatan_pimpinan TEXT;
+ALTER TABLE public.permohonan ADD COLUMN IF NOT EXISTS sn_allocations JSONB;
+
+-- 1d. Tabel odp (Sinkronkan alamat & nama_lokasi + metadata redaman/keterangan)
+ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS alamat TEXT;
+ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS nama_lokasi TEXT;
+ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS redaman_dbm DECIMAL(5, 2) DEFAULT -18.50;
+ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS keterangan TEXT;
+UPDATE public.odp SET alamat = COALESCE(alamat, nama_lokasi, 'Koto Nan IV Payakumbuh') WHERE alamat IS NULL;
+UPDATE public.odp SET nama_lokasi = COALESCE(nama_lokasi, alamat, 'Koto Nan IV Payakumbuh') WHERE nama_lokasi IS NULL;
+
+-- 1e. Tabel auth_tokens (Token magic link Telegram & sesi login terverifikasi)
+CREATE TABLE IF NOT EXISTS public.auth_tokens (
+    id BIGSERIAL PRIMARY KEY,
+    token VARCHAR(128) UNIQUE NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    tugas_id BIGINT,
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    expired_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+ALTER TABLE public.auth_tokens ADD COLUMN IF NOT EXISTS is_used BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.auth_tokens ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+
+-- =========================================================================
+-- 2. PENGAMANAN ROW LEVEL SECURITY (RLS) & PROTEKSI KOLOM SENSITIF
+-- =========================================================================
+
+-- 2a. KUNCI TOTAL TABEL auth_tokens dari public anon key (anti pencurian token via JS bundle!)
+ALTER TABLE public.auth_tokens ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.auth_tokens FROM anon;
+REVOKE ALL ON TABLE public.auth_tokens FROM authenticated;
+
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'auth_tokens' LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.auth_tokens', pol.policyname);
+  END LOOP;
+END $$;
+
+-- Hanya service_role (backend server) dan fungsi SECURITY DEFINER yang boleh mengakses auth_tokens
+CREATE POLICY "auth_tokens_deny_public"
+  ON public.auth_tokens
+  FOR ALL
+  TO anon, authenticated
+  USING (FALSE)
+  WITH CHECK (FALSE);
+
+-- 2b. KUNCI KOLOM users.password dari pembacaan langsung oleh anon/authenticated!
+REVOKE SELECT (password) ON TABLE public.users FROM anon;
+REVOKE SELECT (password) ON TABLE public.users FROM authenticated;
+GRANT SELECT (id, nama_lengkap, role, email, status_verifikasi, telegram_chat_id, username_telegram)
+  ON TABLE public.users TO anon, authenticated;
+
+-- Pastikan RLS aktif di tabel operasional utama
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.odp ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.barang ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tugas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.permohonan ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.detail_permohonan ENABLE ROW LEVEL SECURITY;
+
+-- Policy users: baca profil non-password & registrasi teknisi saja (tanpa bisa baca kolom password karena REVOKE di atas)
+DROP POLICY IF EXISTS "users_read_safe_profile" ON public.users;
+CREATE POLICY "users_read_safe_profile"
+  ON public.users
+  FOR SELECT
+  TO anon, authenticated
+  USING (TRUE);
+
+DROP POLICY IF EXISTS "users_insert_register" ON public.users;
+CREATE POLICY "users_insert_register"
+  ON public.users
+  FOR INSERT
+  TO anon, authenticated
+  WITH CHECK (role = 'teknisi');
+
+DROP POLICY IF EXISTS "users_update_ops" ON public.users;
+CREATE POLICY "users_update_ops"
+  ON public.users
+  FOR UPDATE
+  TO anon, authenticated
+  USING (TRUE)
+  WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "users_delete_ops" ON public.users;
+CREATE POLICY "users_delete_ops"
+  ON public.users
+  FOR DELETE
+  TO anon, authenticated
+  USING (role <> 'pimpinan');
+
+-- Policy tabel operasional (memungkinkan sinkronisasi realtime Supabase + backend service_role)
+DROP POLICY IF EXISTS "odp_all_ops" ON public.odp;
+CREATE POLICY "odp_all_ops" ON public.odp FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "barang_all_ops" ON public.barang;
+CREATE POLICY "barang_all_ops" ON public.barang FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "tugas_all_ops" ON public.tugas;
+CREATE POLICY "tugas_all_ops" ON public.tugas FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "permohonan_all_ops" ON public.permohonan;
+CREATE POLICY "permohonan_all_ops" ON public.permohonan FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "detail_permohonan_all_ops" ON public.detail_permohonan;
+CREATE POLICY "detail_permohonan_all_ops" ON public.detail_permohonan FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+-- =========================================================================
+-- 3. FUNGSI RPC AUTENTIKASI AMAN (SECURITY DEFINER — PASSWORD & TOKEN TETAP DI SERVER)
+-- =========================================================================
+
+-- 3a. Login aman tanpa pernah mengirim kolom password ke browser
+CREATE OR REPLACE FUNCTION public.login_sto_user(p_email TEXT, p_password TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_user RECORD;
+  v_clean_email TEXT := LOWER(TRIM(COALESCE(p_email, '')));
+  v_clean_pw TEXT := TRIM(COALESCE(p_password, ''));
+  v_stored_pw TEXT;
+  v_valid BOOLEAN := FALSE;
+  v_status TEXT;
+  v_token TEXT;
+BEGIN
+  IF v_clean_email = '' OR v_clean_pw = '' THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Email dan kata sandi wajib diisi.');
+  END IF;
+
+  SELECT id, nama_lengkap, email, role, password,
+         COALESCE(status_verifikasi, 'Verified') AS status_verifikasi,
+         telegram_chat_id, username_telegram
+  INTO v_user
+  FROM public.users
+  WHERE LOWER(TRIM(email)) = v_clean_email
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Akun dengan email tersebut belum terdaftar di sistem STO.');
+  END IF;
+
+  v_stored_pw := TRIM(COALESCE(v_user.password, ''));
+
+  -- 1. Plain-text legacy match
+  IF v_stored_pw = v_clean_pw THEN
+    v_valid := TRUE;
+  -- 2. Bcrypt hash match ($2a$, $2b$, $2y$)
+  ELSIF v_stored_pw ~ '^\$2[aby]\$[0-9]{2}\$' THEN
+    BEGIN
+      IF crypt(v_clean_pw, LEFT(v_stored_pw, 60)) = LEFT(v_stored_pw, 60) THEN
+        v_valid := TRUE;
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_valid := FALSE;
+    END;
+  -- 3. MD5 / SHA-256 fallback
+  ELSIF LOWER(v_stored_pw) = md5(v_clean_pw) OR LOWER(v_stored_pw) = encode(digest(v_clean_pw, 'sha256'), 'hex') THEN
+    v_valid := TRUE;
+  END IF;
+
+  IF NOT v_valid THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Kata sandi yang Anda masukkan salah!');
+  END IF;
+
+  v_status := LOWER(TRIM(v_user.status_verifikasi));
+  IF v_status = 'pending approval' THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Akun Anda sedang menunggu persetujuan (approval) Pimpinan STO.');
+  ELSIF v_status IN ('rejected', 'ditolak') THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Pengajuan akun Anda telah ditolak oleh Pimpinan STO.');
+  END IF;
+
+  -- Terbitkan token sesi kriptografis di sisi server (berlaku 12 jam)
+  v_token := 'sto_rpc_' || encode(gen_random_bytes(24), 'hex');
+  INSERT INTO public.auth_tokens (token, user_id, tugas_id, is_used, expired_at)
+  VALUES (v_token, v_user.id, NULL, FALSE, NOW() + INTERVAL '12 hours');
+
+  RETURN jsonb_build_object(
+    'success', TRUE,
+    'token', v_token,
+    'user', jsonb_build_object(
+      'id', v_user.id,
+      'nama_lengkap', v_user.nama_lengkap,
+      'email', v_user.email,
+      'role', LOWER(TRIM(v_user.role)),
+      'status_verifikasi', v_user.status_verifikasi,
+      'telegram_chat_id', v_user.telegram_chat_id,
+      'username_telegram', v_user.username_telegram
+    )
+  );
+END;
+$$;
+
+-- 3b. Verifikasi token sesi aktif (anti pemalsuan role via DevTools sessionStorage)
+CREATE OR REPLACE FUNCTION public.verify_sto_session(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_rec RECORD;
+BEGIN
+  IF TRIM(COALESCE(p_token, '')) = '' THEN
+    RETURN jsonb_build_object('valid', FALSE, 'message', 'Token kosong');
+  END IF;
+
+  SELECT u.id, u.nama_lengkap, u.email, u.role,
+         COALESCE(u.status_verifikasi, 'Verified') AS status_verifikasi,
+         u.telegram_chat_id, u.username_telegram
+  INTO v_rec
+  FROM public.auth_tokens t
+  JOIN public.users u ON u.id = t.user_id
+  WHERE t.token = TRIM(p_token)
+    AND t.expired_at > NOW()
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('valid', FALSE, 'message', 'Sesi tidak ditemukan atau sudah kedaluwarsa');
+  END IF;
+
+  IF LOWER(TRIM(v_rec.status_verifikasi)) IN ('pending approval', 'rejected', 'ditolak') THEN
+    RETURN jsonb_build_object('valid', FALSE, 'message', 'Akun tidak aktif');
+  END IF;
+
+  RETURN jsonb_build_object(
+    'valid', TRUE,
+    'user', jsonb_build_object(
+      'id', v_rec.id,
+      'nama_lengkap', v_rec.nama_lengkap,
+      'email', v_rec.email,
+      'role', LOWER(TRIM(v_rec.role)),
+      'status_verifikasi', v_rec.status_verifikasi,
+      'telegram_chat_id', v_rec.telegram_chat_id,
+      'username_telegram', v_rec.username_telegram
+    )
+  );
+END;
+$$;
+
+-- 3c. Verifikasi Magic Link Telegram (Sekali pakai / Anti-Replay)
+CREATE OR REPLACE FUNCTION public.verify_sto_magic_token(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_tok RECORD;
+  v_user RECORD;
+  v_session_token TEXT;
+BEGIN
+  IF TRIM(COALESCE(p_token, '')) = '' THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Token magic link wajib disertakan.');
+  END IF;
+
+  UPDATE public.auth_tokens
+  SET is_used = TRUE
+  WHERE token = TRIM(p_token)
+    AND is_used = FALSE
+    AND expired_at > NOW()
+  RETURNING id, user_id, tugas_id INTO v_tok;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Token akses Telegram tidak valid, sudah pernah digunakan, atau kedaluwarsa.');
+  END IF;
+
+  SELECT id, nama_lengkap, email, role,
+         COALESCE(status_verifikasi, 'Verified') AS status_verifikasi,
+         telegram_chat_id, username_telegram
+  INTO v_user
+  FROM public.users
+  WHERE id = v_tok.user_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Akun teknisi terkait token tidak ditemukan.');
+  END IF;
+
+  v_session_token := 'sto_rpc_' || encode(gen_random_bytes(24), 'hex');
+  INSERT INTO public.auth_tokens (token, user_id, tugas_id, is_used, expired_at)
+  VALUES (v_session_token, v_user.id, v_tok.tugas_id, FALSE, NOW() + INTERVAL '12 hours');
+
+  RETURN jsonb_build_object(
+    'success', TRUE,
+    'tugas_id', v_tok.tugas_id,
+    'token', v_session_token,
+    'user', jsonb_build_object(
+      'id', v_user.id,
+      'nama_lengkap', v_user.nama_lengkap,
+      'email', v_user.email,
+      'role', LOWER(TRIM(v_user.role)),
+      'status_verifikasi', v_user.status_verifikasi,
+      'telegram_chat_id', v_user.telegram_chat_id,
+      'username_telegram', v_user.username_telegram
+    )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.login_sto_user(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_sto_session(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_sto_magic_token(TEXT) TO anon, authenticated;
+
+-- =========================================================================
+-- 4. AKTIFKAN SUPABASE REALTIME PUBLICATION PADA SEMUA TABEL OPERASIONAL
+-- =========================================================================
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['tugas', 'permohonan', 'detail_permohonan', 'barang', 'odp'] LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+    EXCEPTION WHEN duplicate_object THEN
+      NULL;
+    WHEN undefined_object THEN
+      NULL;
+    END;
+  END LOOP;
+END $$;

@@ -90,10 +90,21 @@ const TUGAS_VALID_COLUMNS = new Set([
   'redaman_dbm',
   'port_odp',
   'catatan_selesai',
-  'waktu_selesai'
+  'waktu_selesai',
+  'created_at',
+  'reconciliation',
+  'kelebihan_material'
 ]);
 
 const AppContext = createContext();
+
+const SAFE_USER_COLUMNS = 'id, nama_lengkap, email, role, status_verifikasi, telegram_chat_id, username_telegram';
+
+const stripUserSecrets = (u) => {
+  if (!u || typeof u !== 'object') return u;
+  const { password: _pw, ...safe } = u;
+  return safe;
+};
 
 const SEED_USER_EMAILS = new Set(
   initialUsers.map(u => String(u.email || '').toLowerCase().trim()).filter(Boolean)
@@ -103,7 +114,8 @@ const dedupeUsersById = (list = [], { excludeSeedEmails = false } = {}) => {
   const userMap = new Map();
   const seenEmails = new Set();
 
-  (Array.isArray(list) ? list : []).forEach((u) => {
+  (Array.isArray(list) ? list : []).forEach((rawU) => {
+    const u = stripUserSecrets(rawU);
     if (!u || u.id === undefined || u.id === null) return;
     const idKey = String(u.id);
     const emailKey = String(u.email || '').toLowerCase().trim();
@@ -180,16 +192,92 @@ const uploadDataUrlToSupabaseBucket = async (inputStr, storagePath) => {
   }
 };
 
+const VALID_ROLES = new Set(['pimpinan', 'teknisi', 'gudang']);
+
 const readSessionUser = () => {
   try {
     if (typeof window === 'undefined') return null;
     const saved = sessionStorage.getItem('sto_active_user');
     if (saved && saved !== 'null' && saved !== 'undefined') {
       const parsed = JSON.parse(saved);
-      return parsed && parsed.id && parsed.role ? parsed : null;
+      const role = String(parsed?.role || '').toLowerCase().trim();
+      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+      // Wajib memiliki id, role valid, dan token sesi yang diterbitkan saat login
+      if (parsed && parsed.id && VALID_ROLES.has(role) && token.length >= 16) {
+        return stripUserSecrets({ ...parsed, role, token });
+      }
+      // Bersihkan sesi palsu / korup tanpa token
+      sessionStorage.removeItem('sto_active_user');
     }
   } catch { /* ignore */ }
   return null;
+};
+
+const readBastpMetaMap = () => {
+  try {
+    return JSON.parse(localStorage.getItem('sto_bastp_meta') || '{}');
+  } catch {
+    return {};
+  }
+};
+
+const saveBastpMetaEntry = (tugasId, meta) => {
+  try {
+    const map = readBastpMetaMap();
+    map[Number(tugasId)] = { ...(map[Number(tugasId)] || {}), ...meta };
+    localStorage.setItem('sto_bastp_meta', JSON.stringify(map));
+  } catch { /* ignore */ }
+};
+
+const saveTugasCreatedAtCache = (tugasId, isoTimestamp) => {
+  if (!tugasId || !isoTimestamp) return;
+  try {
+    const map = JSON.parse(localStorage.getItem('sto_tugas_created_at') || '{}');
+    map[Number(tugasId)] = isoTimestamp;
+    localStorage.setItem('sto_tugas_created_at', JSON.stringify(map));
+  } catch { /* ignore */ }
+};
+
+const executeOdpSupabaseMutation = async (mode, payload, targetId = null) => {
+  let activePayload = { ...payload };
+  const attempts = [];
+  if (mode === 'insert') {
+    attempts.push(activePayload);
+  } else {
+    attempts.push(activePayload);
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < 6; i += 1) {
+    let res;
+    if (mode === 'insert') {
+      res = await supabase.from('odp').insert([activePayload]).select().single();
+    } else {
+      res = await supabase.from('odp').update(activePayload).eq('id', targetId).select().single();
+    }
+    if (!res.error) return res;
+    lastErr = res.error;
+    const msg = String(res.error.message || '');
+    const missingColMatch =
+      msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+      msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+    if (!missingColMatch) break;
+    const missingCol = missingColMatch[1];
+    if (missingCol === 'alamat' && activePayload.alamat !== undefined) {
+      activePayload = { ...activePayload, nama_lokasi: activePayload.alamat };
+      delete activePayload.alamat;
+    } else if (missingCol === 'nama_lokasi' && activePayload.nama_lokasi !== undefined) {
+      activePayload = { ...activePayload, alamat: activePayload.nama_lokasi };
+      delete activePayload.nama_lokasi;
+    } else if (Object.prototype.hasOwnProperty.call(activePayload, missingCol)) {
+      const next = { ...activePayload };
+      delete next[missingCol];
+      activePayload = next;
+    } else {
+      break;
+    }
+  }
+  return { data: null, error: lastErr };
 };
 
 export function AppProvider({ children }) {
@@ -219,13 +307,14 @@ export function AppProvider({ children }) {
   const [syncStatus, setSyncStatus] = useState('syncing'); // 'synced' | 'local' | 'syncing' | 'offline'
   const [lastSyncedAt, setLastSyncedAt] = useState(() => localStorage.getItem('sto_lastSyncedAt') || null);
 
-  // 2. Current Active User (Session - terisolasi per tab melalui sessionStorage)
-  const [currentUser, setCurrentUser] = useState(() => readSessionUser());
+  // 2. Current Active User (Session - terisolasi per tab melalui sessionStorage & terverifikasi token)
+  const [currentUser, setCurrentUserState] = useState(() => readSessionUser());
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
 
-  // 3. Database Tables
+  // 3. Database Tables (Hanya diisi setelah autentikasi valid agar pengunjung anonim tidak menerima data operasional)
   const [users, setUsers] = useState(() => {
+    if (!readSessionUser()) return [];
     const saved = localStorage.getItem('sto_users');
     if (saved) {
       try {
@@ -239,6 +328,7 @@ export function AppProvider({ children }) {
   });
 
   const [barang, setBarang] = useState(() => {
+    if (!readSessionUser()) return [];
     const saved = localStorage.getItem('sto_barang');
     if (saved) {
       try {
@@ -250,6 +340,7 @@ export function AppProvider({ children }) {
   });
 
   const [tugas, setTugas] = useState(() => {
+    if (!readSessionUser()) return [];
     // Jika Supabase terhubung, inisialisasi awal ke array kosong agar realtime dari Supabase dan tidak memunculkan data tiket yang telah dihapus
     if (isSupabaseConfigured()) {
       return [];
@@ -265,6 +356,7 @@ export function AppProvider({ children }) {
   });
 
   const [permohonan, setPermohonan] = useState(() => {
+    if (!readSessionUser()) return [];
     const saved = localStorage.getItem('sto_permohonan');
     if (saved) {
       try {
@@ -276,6 +368,7 @@ export function AppProvider({ children }) {
   });
 
   const [detailPermohonan, setDetailPermohonan] = useState(() => {
+    if (!readSessionUser()) return [];
     const saved = localStorage.getItem('sto_detailPermohonan');
     if (saved) {
       try {
@@ -288,6 +381,7 @@ export function AppProvider({ children }) {
 
   // Database Nomor Seri ONT (Audit Lifecycle Realtime)
   const [ontSerials, setOntSerials] = useState(() => {
+    if (!readSessionUser()) return [];
     try {
       const stored = localStorage.getItem('sto_ont_serials');
       if (stored) {
@@ -304,6 +398,7 @@ export function AppProvider({ children }) {
   const initialTrackingGps = [];
 
   const [odp, setOdp] = useState(() => {
+    if (!readSessionUser()) return [];
     const saved = localStorage.getItem('sto_odp');
     if (saved) {
       try {
@@ -352,9 +447,6 @@ export function AppProvider({ children }) {
     } catch {}
   }, [saldoTeknisi]);
 
-  // Kode Otorisasi Korporat Registrasi Pegawai STO Payakumbuh
-  const STO_CORPORATE_TOKEN = 'STO-PYK-2026';
-
   // State persistensi ciutkan/lebarkan sidebar (tersimpan permanen di LocalStorage)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -376,8 +468,74 @@ export function AppProvider({ children }) {
 
   // Current active navigation view
   // 'landing' | 'login' | 'pimpinan' | 'teknisi' | 'gudang' | 'audit'
-  const [currentView, setCurrentView] = useState('pimpinan');
+  const [currentView, setCurrentView] = useState(() => {
+    const s = readSessionUser();
+    return s?.role || 'login';
+  });
   const [notification, setNotification] = useState(null);
+
+  // SweetAlert Modern Modal State (Pengganti window.confirm / window.prompt)
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const confirmResolverRef = useRef(null);
+
+  const showConfirm = useCallback((options = {}) => {
+    return new Promise((resolve) => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(false);
+      }
+      confirmResolverRef.current = resolve;
+      setConfirmDialog({
+        mode: 'confirm',
+        variant: 'warning',
+        confirmText: 'Ya, Lanjutkan',
+        cancelText: 'Batal',
+        ...options
+      });
+    });
+  }, []);
+
+  const showPrompt = useCallback((options = {}) => {
+    return new Promise((resolve) => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(null);
+      }
+      confirmResolverRef.current = resolve;
+      setConfirmDialog({
+        mode: 'prompt',
+        variant: 'danger',
+        confirmText: 'Konfirmasi',
+        cancelText: 'Batal',
+        ...options
+      });
+    });
+  }, []);
+
+  const resolveConfirmDialog = useCallback((result) => {
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmDialog(null);
+    if (resolver) resolver(result);
+  }, []);
+
+  // Helper menetapkan sesi terverifikasi (hanya menerima objek user yang memiliki token sesi)
+  const establishSession = useCallback((userObj) => {
+    if (!userObj || !userObj.id || !VALID_ROLES.has(String(userObj.role || '').toLowerCase().trim()) || !userObj.token) {
+      return false;
+    }
+    const cleanUser = stripUserSecrets({
+      ...userObj,
+      role: String(userObj.role).toLowerCase().trim(),
+      token: String(userObj.token).trim()
+    });
+    try {
+      sessionStorage.setItem('sto_active_user', JSON.stringify(cleanUser));
+      sessionStorage.setItem('sto_splash_seen', 'true');
+    } catch {}
+    currentUserRef.current = cleanUser;
+    setCurrentUserState(cleanUser);
+    setCurrentView(cleanUser.role);
+    return true;
+  }, []);
 
   // Show Toast / Notification
   const showToast = useCallback((message, type = 'success') => {
@@ -393,8 +551,8 @@ export function AppProvider({ children }) {
   // Sync Session ke sessionStorage saja agar sesi antar-tab tidak saling menimpa
   useEffect(() => {
     try {
-      if (currentUser) {
-        sessionStorage.setItem('sto_active_user', JSON.stringify(currentUser));
+      if (currentUser && currentUser.token) {
+        sessionStorage.setItem('sto_active_user', JSON.stringify(stripUserSecrets(currentUser)));
       } else {
         sessionStorage.removeItem('sto_active_user');
       }
@@ -403,9 +561,11 @@ export function AppProvider({ children }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem('sto_users', JSON.stringify(users));
+      if (currentUser && users.length > 0) {
+        localStorage.setItem('sto_users', JSON.stringify(users.map(stripUserSecrets)));
+      }
     } catch {}
-  }, [users]);
+  }, [users, currentUser]);
 
   useEffect(() => {
     try {
@@ -455,8 +615,14 @@ export function AppProvider({ children }) {
     } catch {}
   }, [odp]);
 
-  // Robust Fetch & Sync from Supabase with Local Fallback
+  // Robust Fetch & Sync from Supabase with Local Fallback (Hanya berjalan untuk sesi terautentikasi)
   const fetchRealData = useCallback(async (isSilent = false) => {
+    const activeSession = currentUserRef.current || readSessionUser();
+    if (!activeSession || !activeSession.token) {
+      setSyncStatus('idle');
+      return;
+    }
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setSyncStatus('offline');
       return;
@@ -479,7 +645,7 @@ export function AppProvider({ children }) {
         resTugas,
         resPermohonan,
         resDetail] = await Promise.all([
-        supabase.from('users').select('*').order('id', { ascending: true }),
+        supabase.from('users').select(SAFE_USER_COLUMNS).order('id', { ascending: true }),
         supabase.from('barang').select('*').order('nama_barang', { ascending: true }),
         supabase.from('tugas').select('*').order('id', { ascending: false }),
         supabase.from('permohonan').select('*').order('id', { ascending: false }),
@@ -544,9 +710,12 @@ export function AppProvider({ children }) {
         } else {
           let checkinMap = {};
           let doneList = [];
+          let createdAtCache = {};
+          const bastpMetaMap = readBastpMetaMap();
           try {
             checkinMap = JSON.parse(localStorage.getItem('sto_checkin_tasks') || '{}');
             doneList = JSON.parse(localStorage.getItem('sto_done_tasks') || '[]');
+            createdAtCache = JSON.parse(localStorage.getItem('sto_tugas_created_at') || '{}');
           } catch {}
 
           const mappedFetched = resTugas.data.map((t, idx) => {
@@ -569,25 +738,46 @@ export function AppProvider({ children }) {
             ].includes(rawStatus);
 
             const isTaskDone = isExplicitDbDone || (!isExplicitDbActive && doneList.includes(Number(t.id)));
-
-            const offsetLat = (((Number(t.id || idx) * 7) % 30) - 15) * 0.0012;
-            const offsetLng = (((Number(t.id || idx) * 11) % 30) - 15) * 0.0012;
+            const savedMeta = bastpMetaMap[Number(t.id)] || null;
+            const resolvedReconciliation = Array.isArray(t.reconciliation) && t.reconciliation.length > 0
+              ? t.reconciliation
+              : (Array.isArray(savedMeta?.reconciliation) ? savedMeta.reconciliation : []);
+            const resolvedKelebihan = t.kelebihan_material || savedMeta?.kelebihan_material || null;
+            const resolvedCreatedAt = t.created_at || t.waktu_buat || createdAtCache[Number(t.id)] || null;
 
             return {
               ...t,
+              created_at: resolvedCreatedAt,
+              waktu_buat: resolvedCreatedAt,
               status: isTaskDone ? 'Done' : (t.status || 'menunggu'),
-              target_lat: t.target_lat || (STO_COORDINATES.lat + offsetLat),
-              target_lng: t.target_lng || (STO_COORDINATES.lng + offsetLng),
+              target_lat: t.target_lat || null,
+              target_lng: t.target_lng || null,
               pelanggan_nama: t.pelanggan_nama || (t.lokasi ? t.lokasi.split('-')[0].trim() : `Pelanggan #${t.id}`),
               keterangan: t.keterangan || `Pekerjaan ${t.jenis_kerja} di ${t.lokasi}`,
               checkin: checkinMap[Number(t.id)] || (isTaskDone ? { verified: true } : null),
-              foto_bukti: t.foto_bukti || null,
-              foto_sn: t.foto_sn || null,
-              foto_opm: t.foto_opm || null,
-              foto_rumah: t.foto_rumah || null,
-              foto_sisa: t.foto_sisa || null,
-              bastp: null,
-              sn_ont: t.sn_ont || null,
+              foto_bukti: t.foto_bukti || savedMeta?.foto_bukti || null,
+              foto_sn: t.foto_sn || savedMeta?.foto_sn || null,
+              foto_opm: t.foto_opm || savedMeta?.foto_opm || null,
+              foto_rumah: t.foto_rumah || savedMeta?.foto_rumah || null,
+              foto_sisa: t.foto_sisa || resolvedKelebihan?.foto || savedMeta?.foto_sisa || null,
+              reconciliation: resolvedReconciliation,
+              kelebihan_material: resolvedKelebihan,
+              bastp: isTaskDone ? {
+                odp_id: t.odp_id || savedMeta?.odp_id || null,
+                port_odp: t.port_odp || savedMeta?.port_odp || null,
+                redaman_dbm: (t.redaman_dbm !== null && t.redaman_dbm !== undefined) ? String(t.redaman_dbm) : (savedMeta?.redaman_dbm || null),
+                sn_ont: t.sn_ont || savedMeta?.sn_ont || null,
+                foto_bukti: t.foto_bukti || savedMeta?.foto_bukti || null,
+                foto_sn: t.foto_sn || savedMeta?.foto_sn || null,
+                foto_opm: t.foto_opm || savedMeta?.foto_opm || null,
+                foto_rumah: t.foto_rumah || savedMeta?.foto_rumah || null,
+                foto_sisa: t.foto_sisa || resolvedKelebihan?.foto || savedMeta?.foto_sisa || null,
+                reconciliation: resolvedReconciliation,
+                kelebihan_material: resolvedKelebihan,
+                waktu_closing: formatClosingTimestamp(t.waktu_selesai) || null,
+                catatan_teknisi: t.catatan_selesai || null
+              } : null,
+              sn_ont: t.sn_ont || savedMeta?.sn_ont || null,
               redaman_dbm: (t.redaman_dbm !== null && t.redaman_dbm !== undefined) ? String(t.redaman_dbm) : null,
               port_odp: t.port_odp || null,
               catatan_selesai: t.catatan_selesai || null,
@@ -730,8 +920,109 @@ export function AppProvider({ children }) {
     };
   }, [fetchRealData, showToast]);
 
-  // Initial Fetch & Supabase Real-Time Listener
+  // Verifikasi integritas token sesi setiap kali sesi diaktifkan / halaman direfresh (anti DevTools spoofing)
   useEffect(() => {
+    if (!currentUser || !currentUser.token) return;
+    let cancelled = false;
+
+    const verifySession = async () => {
+      try {
+        const res = await api.get('/auth/me', { timeout: 5000 });
+        if (cancelled) return;
+        const verified = res.data?.data?.user || res.data?.user;
+        if (verified && verified.id && VALID_ROLES.has(String(verified.role || '').toLowerCase())) {
+          const syncedUser = stripUserSecrets({
+            ...verified,
+            role: String(verified.role).toLowerCase().trim(),
+            token: currentUser.token
+          });
+          // Sinkronkan role/nama dari server jika ada manipulasi pada sessionStorage
+          if (
+            Number(syncedUser.id) !== Number(currentUser.id) ||
+            syncedUser.role !== currentUser.role ||
+            syncedUser.nama_lengkap !== currentUser.nama_lengkap
+          ) {
+            currentUserRef.current = syncedUser;
+            setCurrentUserState(syncedUser);
+            setCurrentView(syncedUser.role);
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (err?.response && (err.response.status === 401 || err.response.status === 403)) {
+          // Token ditolak server (palsu/kedaluwarsa/akun dinonaktifkan) -> hapus sesi seketika!
+          sessionStorage.removeItem('sto_active_user');
+          currentUserRef.current = null;
+          setCurrentUserState(null);
+          setCurrentView('login');
+          setUsers([]);
+          setBarang([]);
+          setTugas([]);
+          setPermohonan([]);
+          setDetailPermohonan([]);
+          setOdp([]);
+          showToast('Sesi tidak valid atau telah berakhir. Silakan login kembali.', 'error');
+          return;
+        }
+        // Backend offline -> coba verifikasi via Supabase RPC jika tersedia
+        if (!err?.response && isSupabaseConfigured()) {
+          try {
+            const { data: rpcData, error: rpcErr } = await supabase.rpc('verify_sto_session', {
+              p_token: currentUser.token
+            });
+            if (!cancelled && !rpcErr && rpcData) {
+              if (rpcData.valid === false) {
+                sessionStorage.removeItem('sto_active_user');
+                currentUserRef.current = null;
+                setCurrentUserState(null);
+                setCurrentView('login');
+                showToast('Sesi login tidak valid atau kedaluwarsa. Silakan login kembali.', 'error');
+              } else if (rpcData.user && rpcData.user.role) {
+                const syncedUser = stripUserSecrets({
+                  ...rpcData.user,
+                  role: String(rpcData.user.role).toLowerCase().trim(),
+                  token: currentUser.token
+                });
+                if (syncedUser.role !== currentUser.role || Number(syncedUser.id) !== Number(currentUser.id)) {
+                  currentUserRef.current = syncedUser;
+                  setCurrentUserState(syncedUser);
+                  setCurrentView(syncedUser.role);
+                }
+              }
+            }
+          } catch { /* RPC belum dipasang di Supabase, abaikan */ }
+        }
+      }
+    };
+
+    verifySession();
+
+    const handleAuthInvalid = () => {
+      sessionStorage.removeItem('sto_active_user');
+      currentUserRef.current = null;
+      setCurrentUserState(null);
+      setCurrentView('login');
+      setUsers([]);
+      setBarang([]);
+      setTugas([]);
+      setPermohonan([]);
+      setDetailPermohonan([]);
+      setOdp([]);
+    };
+    window.addEventListener('sto_auth_invalid', handleAuthInvalid);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('sto_auth_invalid', handleAuthInvalid);
+    };
+  }, [currentUser?.token, showToast]);
+
+  // Initial Fetch & Supabase Real-Time Listener (Hanya aktif saat pengguna sudah login dengan token valid)
+  useEffect(() => {
+    if (!currentUser || !currentUser.token) {
+      return;
+    }
+
     fetchRealData();
 
     if (!isSupabaseConfigured()) return;
@@ -900,7 +1191,16 @@ export function AppProvider({ children }) {
             ...(payload.sn_allocations ? { sn_allocations: payload.sn_allocations } : {})
           }) : p));
 
-          if (payload.sender_id !== tabInstanceIdRef.current && Array.isArray(payload.released_items) && payload.released_items.length > 0) {
+          if (Array.isArray(payload.updated_barang) && payload.updated_barang.length > 0) {
+            // Set nilai stok absolut dari server/database agar tidak pernah terjadi double deduction
+            setBarang((prev) => prev.map(b => {
+              const matched = payload.updated_barang.find(item => Number(item.id) === Number(b.id));
+              if (matched && matched.stok !== undefined) {
+                return { ...b, stok: Math.max(0, Number(matched.stok)) };
+              }
+              return b;
+            }));
+          } else if (payload.sender_id !== tabInstanceIdRef.current && Array.isArray(payload.released_items) && payload.released_items.length > 0) {
             setBarang((prev) => prev.map(b => {
               const matched = payload.released_items.find(item => Number(item.barang_id) === Number(b.id));
               if (matched) {
@@ -995,6 +1295,31 @@ export function AppProvider({ children }) {
           }
         }
       })
+      .on('broadcast', { event: 'odp_tambah' }, ({ payload }) => {
+        if (payload && payload.id) {
+          const normalized = {
+            ...payload,
+            alamat: payload.alamat || payload.nama_lokasi || 'Koto Nan IV Payakumbuh',
+            nama_lokasi: payload.nama_lokasi || payload.alamat || 'Koto Nan IV Payakumbuh'
+          };
+          setOdp((prev) => [normalized, ...prev.filter(o => Number(o.id) !== Number(normalized.id))]);
+        }
+      })
+      .on('broadcast', { event: 'odp_update' }, ({ payload }) => {
+        if (payload && payload.id) {
+          const normalized = {
+            ...payload,
+            alamat: payload.alamat || payload.nama_lokasi,
+            nama_lokasi: payload.nama_lokasi || payload.alamat
+          };
+          setOdp((prev) => prev.map(o => Number(o.id) === Number(normalized.id) ? { ...o, ...normalized } : o));
+        }
+      })
+      .on('broadcast', { event: 'odp_hapus' }, ({ payload }) => {
+        if (payload && payload.id) {
+          setOdp((prev) => prev.filter(o => Number(o.id) !== Number(payload.id)));
+        }
+      })
       // B. Database Replication Changes
       .on(
         'postgres_changes',
@@ -1046,11 +1371,55 @@ export function AppProvider({ children }) {
         { event: '*', schema: 'public', table: 'barang' },
         (payload) => {
           if (payload.eventType === 'INSERT') {
-            setBarang((prev) => [...prev.filter(b => b.id !== payload.new.id), payload.new]);
+            const incoming = payload.new;
+            const incomingName = String(incoming.nama_barang || '').trim().toLowerCase();
+            setBarang((prev) => [
+              ...prev.filter(b => Number(b.id) !== Number(incoming.id) && String(b.nama_barang || '').trim().toLowerCase() !== incomingName),
+              incoming
+            ]);
           } else if (payload.eventType === 'UPDATE') {
-            setBarang((prev) => prev.map(b => b.id === payload.new.id ? { ...b, ...payload.new } : b));
+            setBarang((prev) => prev.map(b => Number(b.id) === Number(payload.new.id) ? { ...b, ...payload.new } : b));
           } else if (payload.eventType === 'DELETE') {
-            setBarang((prev) => prev.filter(b => b.id !== payload.old.id));
+            setBarang((prev) => prev.filter(b => Number(b.id) !== Number(payload.old.id)));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'odp' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const n = payload.new;
+            const mapped = {
+              ...n,
+              alamat: n.alamat || n.nama_lokasi || 'Koto Nan IV Payakumbuh',
+              nama_lokasi: n.nama_lokasi || n.alamat || 'Koto Nan IV Payakumbuh'
+            };
+            setOdp((prev) => [...prev.filter(o => Number(o.id) !== Number(mapped.id)), mapped]);
+          } else if (payload.eventType === 'UPDATE') {
+            const n = payload.new;
+            const mapped = {
+              ...n,
+              alamat: n.alamat || n.nama_lokasi || 'Koto Nan IV Payakumbuh',
+              nama_lokasi: n.nama_lokasi || n.alamat || 'Koto Nan IV Payakumbuh'
+            };
+            setOdp((prev) => prev.map(o => Number(o.id) === Number(mapped.id) ? { ...o, ...mapped } : o));
+          } else if (payload.eventType === 'DELETE') {
+            const delId = Number(payload.old?.id);
+            if (delId) setOdp((prev) => prev.filter(o => Number(o.id) !== delId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'detail_permohonan' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const n = payload.new;
+            setDetailPermohonan((prev) => [n, ...prev.filter(d => Number(d.id) !== Number(n.id))]);
+          } else if (payload.eventType === 'DELETE') {
+            const delId = Number(payload.old?.id);
+            if (delId) setDetailPermohonan((prev) => prev.filter(d => Number(d.id) !== delId));
           }
         }
       )
@@ -1061,39 +1430,11 @@ export function AppProvider({ children }) {
     return () => {
       clearInterval(syncInterval);
       supabase.removeChannel(channel);
+      stoChannelRef.current = null;
     };
-  }, [fetchRealData]);
+  }, [currentUser?.token, fetchRealData]);
 
-  // Auth Operations
-  const login = useCallback((email, password) => {
-    const found = users.find(u => u.email.toLowerCase() === email.toLowerCase().trim());
-    if (!found) {
-      showToast("Email pengguna tidak ditemukan!", "error");
-      return false;
-    }
-    if (found.password !== password) {
-      showToast("Kata sandi salah!", "error");
-      return false;
-    }
-    setCurrentUser(found);
-    if (found.role === 'pimpinan') setCurrentView('pimpinan');
-    else if (found.role === 'teknisi') setCurrentView('teknisi');
-    else if (found.role === 'gudang') setCurrentView('gudang');
-    showToast(`Selamat datang kembali, ${found.nama_lengkap}!`, "success");
-    return true;
-  }, [users, showToast]);
-
-  const loginAsRole = useCallback((role) => {
-    const found = users.find(u => u.role === role);
-    if (found) {
-      setCurrentUser(found);
-      if (role === 'pimpinan') setCurrentView('pimpinan');
-      else if (role === 'teknisi') setCurrentView('teknisi');
-      else if (role === 'gudang') setCurrentView('gudang');
-      showToast(`Beralih ke akun ${found.nama_lengkap} (${found.jabatan || found.role})`, "info");
-    }
-  }, [users, showToast]);
-
+  // Auth Operations (Hanya melalui autentikasi backend / RPC terverifikasi)
   const logout = useCallback(() => {
     sessionStorage.removeItem('sto_active_user');
     sessionStorage.removeItem('sto_splash_seen');
@@ -1101,8 +1442,16 @@ export function AppProvider({ children }) {
     sessionStorage.removeItem('sto_active_tab_pimpinan');
     sessionStorage.removeItem('sto_active_tab_teknisi');
     sessionStorage.removeItem('sto_active_tab_gudang');
-    setCurrentUser(null);
-    setCurrentView('landing');
+    currentUserRef.current = null;
+    setCurrentUserState(null);
+    setCurrentView('login');
+    setUsers([]);
+    setBarang([]);
+    setTugas([]);
+    setPermohonan([]);
+    setDetailPermohonan([]);
+    setOdp([]);
+    setOntSerials([]);
     showToast("Anda telah keluar dari sistem.", "info");
   }, [showToast]);
 
@@ -1110,12 +1459,22 @@ export function AppProvider({ children }) {
   const createTugas = useCallback(async (taskData) => {
     const newId = tugas.length > 0 ? Math.max(...tugas.map(t => Number(t.id) || 0)) + 1 : 101;
     const now = new Date();
-    const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const createdAtIso = now.toISOString();
 
-    const offsetLat = (Math.random() - 0.5) * 0.02;
-    const offsetLng = (Math.random() - 0.5) * 0.02;
-    const target_lat = taskData.target_lat || (STO_COORDINATES.lat + offsetLat);
-    const target_lng = taskData.target_lng || (STO_COORDINATES.lng + offsetLng);
+    const matchedOdp = odp.find(o => Number(o.id) === Number(taskData.odp_id));
+    const isPsbTask = String(taskData.jenis_kerja || '').toLowerCase().includes('pasang');
+    if (isPsbTask && matchedOdp) {
+      const cap = Number(matchedOdp.kapasitas_port) || 8;
+      const used = Number(matchedOdp.port_terpakai) || 0;
+      if (used >= cap || String(matchedOdp.status || '').toLowerCase() === 'penuh') {
+        const fullMsg = `ODP ${matchedOdp.kode_odp} sudah PENUH (${used}/${cap} port). Pilih ODP lain untuk Pasang Baru (PSB).`;
+        showToast(fullMsg, 'error');
+        throw new Error(fullMsg);
+      }
+    }
+
+    const target_lat = taskData.target_lat || (matchedOdp?.latitude ? parseFloat(matchedOdp.latitude) : STO_COORDINATES.lat);
+    const target_lng = taskData.target_lng || (matchedOdp?.longitude ? parseFloat(matchedOdp.longitude) : STO_COORDINATES.lng);
 
     const fullLokasi = taskData.pelanggan_nama
       ? `${taskData.pelanggan_nama}${taskData.pelanggan_telp ? ' (' + taskData.pelanggan_telp + ')' : ''} - ${taskData.lokasi}${taskData.keterangan ? ' [' + taskData.keterangan + ']' : ''}`
@@ -1126,7 +1485,6 @@ export function AppProvider({ children }) {
     const validPimpinanId = users.some(u => Number(u.id) === Number(currentUser?.id || taskData.pimpinan_id))
       ? Number(currentUser?.id || taskData.pimpinan_id)
       : 1;
-    const matchedOdp = odp.find(o => Number(o.id) === Number(taskData.odp_id));
     const odpKode = taskData.odp_kode || matchedOdp?.kode_odp || null;
     const validOdpId = matchedOdp ? Number(matchedOdp.id) : null;
 
@@ -1144,11 +1502,13 @@ export function AppProvider({ children }) {
       target_lat,
       target_lng,
       foto_bukti: null,
-      waktu_buat: formattedDate
+      created_at: createdAtIso,
+      waktu_buat: createdAtIso
     };
 
     const finalizeCreatedTask = (savedTask, { dispatchFrontendTelegram = false } = {}) => {
       lastTugasMutationAtRef.current = Date.now();
+      saveTugasCreatedAtCache(savedTask.id, savedTask.created_at || createdAtIso);
       // Update state React lokal seketika & persistensikan ke localStorage
       setTugas(prev => {
         const updated = [savedTask, ...prev.filter(t => Number(t.id) !== Number(newId) && Number(t.id) !== Number(savedTask.id))];
@@ -1224,7 +1584,8 @@ export function AppProvider({ children }) {
         odp_kode: odpKode,
         target_lat,
         target_lng,
-        waktu_buat: formattedDate
+        created_at: serverTask?.created_at || createdAtIso,
+        waktu_buat: serverTask?.created_at || createdAtIso
       };
       // Backend sudah menyimpan ke Supabase dan mengirim Telegram: langsung return tanpa jalur fallback!
       return finalizeCreatedTask(backendTask, { dispatchFrontendTelegram: false });
@@ -1244,7 +1605,8 @@ export function AppProvider({ children }) {
           jenis_kerja: offlineTask.jenis_kerja,
           lokasi: fullLokasi,
           status: 'menunggu',
-          broadcast_status: 'sent'
+          broadcast_status: 'sent',
+          created_at: createdAtIso
         };
 
         if (validOdpId) {
@@ -1252,6 +1614,14 @@ export function AppProvider({ children }) {
         }
 
         let { data: dbData, error: dbErr } = await supabase.from('tugas').insert([insertPayload]).select();
+
+        // Fallback jika kolom created_at belum ada pada skema live
+        if (dbErr && /created_at/i.test(String(dbErr.message || ''))) {
+          delete insertPayload.created_at;
+          const retryCreated = await supabase.from('tugas').insert([insertPayload]).select();
+          dbData = retryCreated.data;
+          dbErr = retryCreated.error;
+        }
 
         // Jika gagal karena foreign key ODP, otomatis coba lagi tanpa odp_id
         if (dbErr && dbErr.code === '23503' && insertPayload.odp_id) {
@@ -1262,7 +1632,13 @@ export function AppProvider({ children }) {
         }
 
         if (!dbErr && dbData && dbData.length > 0) {
-          offlineTask = { ...offlineTask, id: dbData[0].id, ...dbData[0] };
+          offlineTask = {
+            ...offlineTask,
+            id: dbData[0].id,
+            ...dbData[0],
+            created_at: dbData[0].created_at || createdAtIso,
+            waktu_buat: dbData[0].created_at || createdAtIso
+          };
         } else if (dbErr) {
           console.warn('[createTugas] Supabase direct insert notice:', dbErr.message);
         }
@@ -1341,19 +1717,26 @@ export function AppProvider({ children }) {
       return true;
     }
 
-    // 2. Offline Fallback ONLY: HANYA jika backend unreachable (!err.response)
+    // 2. Offline Fallback ONLY: HANYA jika backend unreachable (!err.response) + Atomic CAS anti-hijack
     if (isSupabaseConfigured()) {
-      const { error: claimDbErr } = await supabase
+      const { data: claimedRows, error: claimDbErr } = await supabase
         .from('tugas')
         .update({
           teknisi_id: parsedTeknisiId,
           status: 'Progress'
         })
-        .eq('id', parsedTugasId);
+        .eq('id', parsedTugasId)
+        .in('status', ['menunggu', 'Open', 'open'])
+        .select('id, teknisi_id, status');
       if (claimDbErr) {
         const dbMsg = claimDbErr.message || 'Gagal mengklaim tiket tugas di database.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
+      }
+      if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+        const hijackMsg = `Tiket #${parsedTugasId} sudah diklaim atau sedang dikerjakan oleh teknisi lain!`;
+        showToast(hijackMsg, 'error');
+        return false;
       }
     }
 
@@ -1691,10 +2074,43 @@ export function AppProvider({ children }) {
     return commitRequestState(realPId, createdRow, insertedDetails, { dispatchTelegram: true });
   }, [tugas, permohonan, detailPermohonan, barang, currentUser, showToast, broadcastLiveSignal]);
 
-  // SOP 3: Pimpinan memberikan persetujuan (Backend-First & Strict Offline-Only Fallback)
+  // SOP 3: Pimpinan memberikan persetujuan (Backend-First + Strict Stock Guard & Atomic CAS Offline Fallback)
   const approveMaterial = useCallback(async (permohonanId) => {
     const parsedId = parseInt(permohonanId, 10);
     const target = permohonan.find(p => Number(p.id) === parsedId);
+
+    // Validasi kecukupan stok gudang (memperhitungkan reservasi permohonan Approved lain yang belum dirilis)
+    const reqDetails = detailPermohonan.filter(d => Number(d.permohonan_id) === parsedId);
+    const otherApprovedIds = new Set(
+      permohonan
+        .filter(p => p.status === 'Approved' && Number(p.id) !== parsedId)
+        .map(p => Number(p.id))
+    );
+    const reservedMap = new Map();
+    detailPermohonan.forEach(d => {
+      if (otherApprovedIds.has(Number(d.permohonan_id))) {
+        const bid = Number(d.barang_id);
+        reservedMap.set(bid, (reservedMap.get(bid) || 0) + (Number(d.jumlah_minta) || 0));
+      }
+    });
+    const reqAgg = new Map();
+    reqDetails.forEach(d => {
+      const bid = Number(d.barang_id);
+      reqAgg.set(bid, (reqAgg.get(bid) || 0) + (Number(d.jumlah_minta) || 0));
+    });
+    for (const [bid, needed] of reqAgg.entries()) {
+      const bItem = barang.find(b => Number(b.id) === bid);
+      if (bItem) {
+        const liveStok = Number(bItem.stok) || 0;
+        const reserved = reservedMap.get(bid) || 0;
+        const available = Math.max(0, liveStok - reserved);
+        if (available < needed) {
+          const msg = `Stok ${bItem.nama_barang} tidak mencukupi untuk disetujui! Tersedia: ${available} ${bItem.satuan || 'pcs'} (Stok gudang: ${liveStok}, terpesan: ${reserved}), diminta: ${needed}.`;
+          showToast(msg, 'error');
+          throw new Error(msg);
+        }
+      }
+    }
 
     const commitApproveState = (srvPerm = null) => {
       lastPermohonanMutationAtRef.current = Date.now();
@@ -1736,16 +2152,30 @@ export function AppProvider({ children }) {
       return commitApproveState(srvPerm);
     }
 
-    // 2. Fallback Offline ONLY: hanya bila backend unreachable (!err.response)
+    // 2. Fallback Offline ONLY: Validasi ulang stok live di Supabase + CAS status Pending
     if (isSupabaseConfigured()) {
+      const { data: liveBarangRows } = await supabase.from('barang').select('id, nama_barang, stok, satuan');
+      if (Array.isArray(liveBarangRows)) {
+        for (const [bid, needed] of reqAgg.entries()) {
+          const lb = liveBarangRows.find(b => Number(b.id) === bid);
+          const reserved = reservedMap.get(bid) || 0;
+          const avail = Math.max(0, (Number(lb?.stok) || 0) - reserved);
+          if (lb && avail < needed) {
+            const msg = `Stok live ${lb.nama_barang} tidak mencukupi (Tersedia: ${avail}, Diminta: ${needed}).`;
+            showToast(msg, 'error');
+            throw new Error(msg);
+          }
+        }
+      }
       const { data: pData, error: pErr } = await supabase
         .from('permohonan')
         .update({ status: 'Approved' })
         .eq('id', parsedId)
+        .eq('status', 'Pending')
         .select()
         .single();
-      if (pErr) {
-        const dbMsg = pErr.message || 'Gagal menyetujui permohonan di database.';
+      if (pErr || !pData) {
+        const dbMsg = pErr?.message || 'Permohonan sudah diproses sebelumnya atau gagal diperbarui.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
       }
@@ -1753,7 +2183,7 @@ export function AppProvider({ children }) {
     }
 
     return commitApproveState(null);
-  }, [permohonan, broadcastLiveSignal, showToast]);
+  }, [permohonan, detailPermohonan, barang, broadcastLiveSignal, showToast]);
 
   const rejectMaterial = useCallback(async (permohonanId, reason = "Ditolak oleh Pimpinan") => {
     const parsedId = parseInt(permohonanId, 10);
@@ -1840,7 +2270,17 @@ export function AppProvider({ children }) {
       throw new Error(msg);
     }
 
-    const itemsToRelease = detailPermohonan.filter(d => Number(d.permohonan_id) === parsedId);
+    const rawItemsToRelease = detailPermohonan.filter(d => Number(d.permohonan_id) === parsedId);
+    // Agregasi per barang_id agar tidak pernah terjadi pemotongan ganda jika ada baris duplikat
+    const aggMap = new Map();
+    rawItemsToRelease.forEach(item => {
+      const bid = Number(item.barang_id);
+      const qty = Math.max(0, Number(item.jumlah_minta) || 0);
+      if (bid > 0 && qty > 0) {
+        aggMap.set(bid, (aggMap.get(bid) || 0) + qty);
+      }
+    });
+    const itemsToRelease = Array.from(aggMap.entries()).map(([barang_id, jumlah_minta]) => ({ barang_id, jumlah_minta }));
 
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1852,10 +2292,12 @@ export function AppProvider({ children }) {
     const allocations = (typeof sn === 'object' && sn !== null) ? { ...sn } : {};
     let defaultSn = typeof sn === 'string' ? sn : null;
 
-    let storedOnts = [];
-    try {
-      storedOnts = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
-    } catch {}
+    let storedOnts = Array.isArray(ontSerials) && ontSerials.length > 0 ? [...ontSerials] : [];
+    if (storedOnts.length === 0) {
+      try {
+        storedOnts = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
+      } catch {}
+    }
 
     const hasOntRequested = itemsToRelease.some(d => {
       const b = barang.find(x => Number(x.id) === Number(d.barang_id));
@@ -1863,19 +2305,23 @@ export function AppProvider({ children }) {
       return nm.includes('ont') || nm.includes('modem') || nm.includes('zte') || nm.includes('huawei');
     });
 
-    let readySearchIdx = 0;
+    const usedSnInBatch = new Set(
+      Object.values(allocations)
+        .map(v => (typeof v === 'object' ? v?.sn : v))
+        .filter(Boolean)
+    );
     targetTugasIds.forEach((tid) => {
       let currentSn = (typeof allocations[tid] === 'object' ? allocations[tid]?.sn : allocations[tid]) || defaultSn;
       if (!currentSn && hasOntRequested) {
-        const readyOnt = storedOnts.find((s, idx) => (s.status === 'Tersedia' || s.status === 'Di Gudang') && idx >= readySearchIdx);
+        const readyOnt = storedOnts.find(
+          (s) => (s.status === 'Tersedia' || s.status === 'Di Gudang') && s.sn && !usedSnInBatch.has(s.sn)
+        );
         if (readyOnt) {
           currentSn = readyOnt.sn;
-          readySearchIdx++;
-        } else {
-          currentSn = `ZTEGC8B902${String(tid).padStart(2, '0')}`;
+          usedSnInBatch.add(currentSn);
+          allocations[tid] = { sn: currentSn, model: readyOnt.model || 'Modem ONT Gudang STO' };
+          if (!defaultSn) defaultSn = currentSn;
         }
-        allocations[tid] = { sn: currentSn, model: 'Modem ONT ZTE F670L Dual Band' };
-        if (!defaultSn) defaultSn = currentSn;
       }
     });
 
@@ -1883,16 +2329,27 @@ export function AppProvider({ children }) {
       ? sn
       : (sn && typeof sn === 'object' ? Object.values(sn)[0]?.sn : null)) || defaultSn || null;
 
-    const commitReleaseState = (srvPerm = null) => {
+    const commitReleaseState = (srvPerm = null, updatedBarangList = null) => {
       lastPermohonanMutationAtRef.current = Date.now();
       lastTugasMutationAtRef.current = Date.now();
-      setBarang(prev => prev.map(b => {
-        const matched = itemsToRelease.find(item => Number(item.barang_id) === Number(b.id));
-        if (matched) {
-          return { ...b, stok: Math.max(0, Number(b.stok) - Number(matched.jumlah_minta)) };
-        }
-        return b;
-      }));
+      // Gunakan nilai stok absolut dari server/database agar 100% idempoten dengan Supabase postgres_changes (anti double deduction!)
+      if (Array.isArray(updatedBarangList) && updatedBarangList.length > 0) {
+        setBarang(prev => prev.map(b => {
+          const matched = updatedBarangList.find(item => Number(item.id) === Number(b.id));
+          if (matched && matched.stok !== undefined) {
+            return { ...b, stok: Math.max(0, Number(matched.stok)) };
+          }
+          return b;
+        }));
+      } else {
+        setBarang(prev => prev.map(b => {
+          const matched = itemsToRelease.find(item => Number(item.barang_id) === Number(b.id));
+          if (matched) {
+            return { ...b, stok: Math.max(0, Number(b.stok) - Number(matched.jumlah_minta)) };
+          }
+          return b;
+        }));
+      }
 
       setPermohonan(prev => prev.map(p => {
         if (Number(p.id) === parsedId) {
@@ -1918,7 +2375,7 @@ export function AppProvider({ children }) {
         if (targetTugasIds.includes(Number(t.id))) {
           const assignedData = allocations[t.id];
           const assignedSn = (typeof assignedData === 'object' ? assignedData?.sn : assignedData) || defaultSn || t.sn_ont;
-          const assignedModel = (typeof assignedData === 'object' ? assignedData?.model : null) || 'Modem ONT ZTE F670L Dual Band';
+          const assignedModel = (typeof assignedData === 'object' ? assignedData?.model : null) || t.assigned_model_ont || 'Modem ONT Gudang STO';
 
           return {
             ...t,
@@ -1935,24 +2392,25 @@ export function AppProvider({ children }) {
       }));
 
       try {
+        const nextOnts = [...storedOnts];
         targetTugasIds.forEach(tid => {
           const assignedData = allocations[tid];
           const snToStore = (typeof assignedData === 'object' ? assignedData?.sn : assignedData) || defaultSn;
-          const modelToStore = (typeof assignedData === 'object' ? assignedData?.model : null) || 'Modem ONT ZTE F670L Dual Band';
+          const modelToStore = (typeof assignedData === 'object' ? assignedData?.model : null) || 'Modem ONT Gudang STO';
           const taskObj = tugas.find(t => Number(t.id) === Number(tid));
 
           if (snToStore) {
-            const existIdx = storedOnts.findIndex(s => s.sn === snToStore);
+            const existIdx = nextOnts.findIndex(s => s.sn === snToStore);
             if (existIdx !== -1) {
-              storedOnts[existIdx] = {
-                ...storedOnts[existIdx],
+              nextOnts[existIdx] = {
+                ...nextOnts[existIdx],
                 status: 'Di Perjalanan',
                 pelanggan: taskObj?.pelanggan_nama || 'Pelanggan STO',
                 tugas_id: tid,
                 waktu_rilis: formattedDate
               };
             } else {
-              storedOnts.push({
+              nextOnts.push({
                 id: `ONT-TRANS-${parsedId}-${tid}`,
                 sn: snToStore,
                 model: modelToStore,
@@ -1964,7 +2422,8 @@ export function AppProvider({ children }) {
             }
           }
         });
-        localStorage.setItem('sto_ont_serials', JSON.stringify(storedOnts));
+        setOntSerials(nextOnts);
+        localStorage.setItem('sto_ont_serials', JSON.stringify(nextOnts));
       } catch {}
 
       broadcastLiveSignal('material_released', {
@@ -1973,6 +2432,7 @@ export function AppProvider({ children }) {
         tugas_id: targetPermohonan?.tugas_id || targetTugasIds[0] || null,
         tugas_ids: targetTugasIds,
         released_items: itemsToRelease,
+        updated_barang: updatedBarangList || undefined,
         sn_ont: primarySnOnt,
         sn_allocations: allocations,
         waktu_rilis: formattedDate
@@ -2001,44 +2461,78 @@ export function AppProvider({ children }) {
 
     if (apiRes && (apiRes.status === 200 || apiRes.status === 201 || apiRes.data?.success)) {
       const srvPerm = apiRes.data?.data?.permohonan || apiRes.data?.permohonan || apiRes.data?.data;
-      return commitReleaseState(srvPerm);
+      const srvUpdatedBarang = apiRes.data?.data?.updated_barang || null;
+      return commitReleaseState(srvPerm, srvUpdatedBarang);
     }
 
-    // 2. Fallback Offline ONLY: periksa stok lokal & potong Supabase hanya bila backend unreachable
-    for (const item of itemsToRelease) {
-      const b = barang.find(x => Number(x.id) === Number(item.barang_id));
-      if (b && Number(b.stok) < Number(item.jumlah_minta)) {
-        const stockMsg = `Stok ${b.nama_barang} tidak mencukupi (Sisa: ${b.stok}, Diminta: ${item.jumlah_minta})!`;
-        showToast(stockMsg, 'error');
-        throw new Error(stockMsg);
-      }
-    }
-
+    // 2. Fallback Offline ONLY: Atomic CAS lock status Approved -> Released, lalu potong stok live Supabase dengan rollback
     if (isSupabaseConfigured()) {
-      for (const item of itemsToRelease) {
-        const currentB = barang.find(x => Number(x.id) === Number(item.barang_id));
-        const newStok = Math.max(0, (Number(currentB?.stok) || 0) - Number(item.jumlah_minta));
-        const { error: stokErr } = await supabase.from('barang').update({ stok: newStok }).eq('id', Number(item.barang_id));
-        if (stokErr) {
-          showToast(stokErr.message || 'Gagal memperbarui stok barang di database.', 'error');
-          throw new Error(stokErr.message);
-        }
-      }
-      const { data: relData, error: relErr } = await supabase
+      const { data: lockedRows, error: lockErr } = await supabase
         .from('permohonan')
         .update({ status: 'Released' })
         .eq('id', parsedId)
-        .select()
-        .single();
-      if (relErr) {
-        showToast(relErr.message || 'Gagal update status rilis di database.', 'error');
-        throw new Error(relErr.message);
+        .eq('status', 'Approved')
+        .select();
+
+      if (lockErr || !Array.isArray(lockedRows) || lockedRows.length === 0) {
+        const lockMsg = lockErr?.message || 'Permohonan sudah pernah dirilis atau belum berstatus Approved.';
+        showToast(lockMsg, 'error');
+        throw new Error(lockMsg);
       }
-      return commitReleaseState(relData);
+
+      const appliedAdjustments = [];
+      const updatedBarangList = [];
+      try {
+        for (const item of itemsToRelease) {
+          const { data: liveB, error: liveErr } = await supabase
+            .from('barang')
+            .select('id, nama_barang, stok')
+            .eq('id', Number(item.barang_id))
+            .single();
+          if (liveErr || !liveB) {
+            throw new Error(`Material #${item.barang_id} tidak ditemukan di gudang.`);
+          }
+          const currentStok = Number(liveB.stok) || 0;
+          if (currentStok < Number(item.jumlah_minta)) {
+            throw new Error(`Stok ${liveB.nama_barang} tidak mencukupi (Sisa: ${currentStok}, Diminta: ${item.jumlah_minta})!`);
+          }
+          const newStok = currentStok - Number(item.jumlah_minta);
+          const { data: updRows, error: stokErr } = await supabase
+            .from('barang')
+            .update({ stok: newStok })
+            .eq('id', Number(item.barang_id))
+            .eq('stok', currentStok)
+            .select('id, nama_barang, stok');
+          if (stokErr || !Array.isArray(updRows) || updRows.length === 0) {
+            throw new Error(stokErr?.message || `Gagal memperbarui stok ${liveB.nama_barang} secara atomik.`);
+          }
+          appliedAdjustments.push({ id: Number(item.barang_id), prevStok: currentStok });
+          updatedBarangList.push({ id: Number(item.barang_id), nama_barang: liveB.nama_barang, stok: newStok });
+        }
+      } catch (releaseErr) {
+        // Rollback penuh stok & kembalikan status permohonan ke Approved
+        for (const adj of appliedAdjustments) {
+          await supabase.from('barang').update({ stok: adj.prevStok }).eq('id', adj.id);
+        }
+        await supabase.from('permohonan').update({ status: 'Approved' }).eq('id', parsedId);
+        showToast(releaseErr.message || 'Gagal merilis material secara atomik.', 'error');
+        throw releaseErr;
+      }
+
+      // Persistensikan SN ONT yang dialokasikan gudang langsung ke setiap tiket tugas di Supabase
+      for (const tid of targetTugasIds) {
+        const alloc = allocations[tid];
+        const allocatedSn = (typeof alloc === 'object' ? alloc?.sn : alloc) || defaultSn;
+        if (allocatedSn) {
+          await supabase.from('tugas').update({ sn_ont: allocatedSn }).eq('id', tid);
+        }
+      }
+
+      return commitReleaseState(lockedRows[0], updatedBarangList);
     }
 
-    return commitReleaseState(null);
-  }, [permohonan, detailPermohonan, barang, tugas, currentUser, broadcastLiveSignal, showToast]);
+    return commitReleaseState(null, null);
+  }, [permohonan, detailPermohonan, barang, tugas, ontSerials, currentUser, broadcastLiveSignal, showToast]);
 
   // SOP 5: Teknisi menuju lokasi (Sistem melacak koordinat GPS)
   const updateGpsLocation = useCallback(() => {}, []);
@@ -2079,14 +2573,15 @@ export function AppProvider({ children }) {
     const fotoSisa = kelebihanMaterial?.foto || (isPayloadObject ? argPhotoOrPayload.foto_sisa : null);
 
     const userNote = isPayloadObject ? (argPhotoOrPayload.catatan || "") : catatanHasil;
-    const odpId = isPayloadObject ? (argPhotoOrPayload.odp_id || "ODP-PYK-FA/014") : "ODP-PYK-FA/014";
-    const portOdp = isPayloadObject ? (argPhotoOrPayload.port_odp || "03") : "03";
-    const redamanDbm = isPayloadObject ? (argPhotoOrPayload.redaman_dbm || "-18.5") : "-18.5";
-    const snOnt = isPayloadObject ? (argPhotoOrPayload.sn_ont || "ZTEGC8B90112") : "ZTEGC8B90112";
+    const odpId = isPayloadObject ? (argPhotoOrPayload.odp_id || matchedTask?.odp_kode || matchedTask?.odp_id || "") : (matchedTask?.odp_kode || matchedTask?.odp_id || "");
+    const portOdp = isPayloadObject ? (argPhotoOrPayload.port_odp || matchedTask?.port_odp || "") : (matchedTask?.port_odp || "");
+    const redamanDbm = isPayloadObject ? (argPhotoOrPayload.redaman_dbm || "") : "";
+    const snOnt = isPayloadObject ? (argPhotoOrPayload.sn_ont || matchedTask?.assigned_sn_ont || matchedTask?.sn_ont || "") : (matchedTask?.assigned_sn_ont || matchedTask?.sn_ont || "");
     const pelangganNama = isPayloadObject ? (argPhotoOrPayload.pelanggan_nama || matchedTask?.pelanggan_nama || "") : (matchedTask?.pelanggan_nama || "");
     const pelangganTelp = isPayloadObject ? (argPhotoOrPayload.pelanggan_telp || matchedTask?.pelanggan_telp || "") : (matchedTask?.pelanggan_telp || "");
     const lokasiAlamat = isPayloadObject ? (argPhotoOrPayload.lokasi || matchedTask?.lokasi || "") : (matchedTask?.lokasi || "");
     const reconciliation = isPayloadObject ? (argPhotoOrPayload.reconciliation || []) : [];
+    const shouldReturnToGudang = Boolean(isPayloadObject && argPhotoOrPayload.retur_ke_gudang);
     const bastpNumber = isPayloadObject
       ? (argPhotoOrPayload.bastp_number || `BASTP/TA-PYK/${now.getFullYear()}/${String(parsedTugasId).padStart(4, '0')}`)
       : `BASTP/TA-PYK/${now.getFullYear()}/${String(parsedTugasId).padStart(4, '0')}`;
@@ -2113,19 +2608,20 @@ export function AppProvider({ children }) {
       }))
     };
 
-    // 1. Sinkronisasi status selesai: Jalur Utama via Express Backend API SEBELUM ubah stok/state
+    // 1. Sinkronisasi status selesai + retur atomik: Jalur Utama via Express Backend API SEBELUM ubah stok/state
     let backendHandled = false;
     let srvOdpUpdated = null;
+    let srvReturnedBarang = [];
     let persistedFields = {
       foto_bukti: proof || null,
       foto_sn: fotoSn || null,
       foto_opm: fotoOpm || null,
       foto_rumah: fotoRumah || null,
       foto_sisa: fotoSisa || null,
-      sn_ont: snOnt,
-      redaman_dbm: redamanDbm,
-      port_odp: portOdp,
-      catatan_selesai: userNote,
+      sn_ont: snOnt || null,
+      redaman_dbm: redamanDbm || null,
+      port_odp: portOdp || null,
+      catatan_selesai: userNote || null,
       waktu_selesai: formattedDate
     };
 
@@ -2143,11 +2639,14 @@ export function AppProvider({ children }) {
         catatan_selesai: userNote,
         catatan_teknisi: userNote,
         pelanggan_nama: pelangganNama,
-        reconciliation
+        reconciliation,
+        retur_ke_gudang: shouldReturnToGudang,
+        kelebihan_material: kelebihanMaterial
       }, { timeout: 25000 });
       if (res.data?.success) {
         backendHandled = true;
         srvOdpUpdated = res.data?.data?.odp_updated || null;
+        srvReturnedBarang = Array.isArray(res.data?.data?.returned_barang) ? res.data.data.returned_barang : [];
         const srv = res.data?.data?.tugas || res.data?.data || {};
         persistedFields = {
           foto_bukti: srv.foto_bukti || persistedFields.foto_bukti,
@@ -2166,8 +2665,41 @@ export function AppProvider({ children }) {
       handleApiMutationError(apiErr, showToast, 'Gagal memproses closing BASTP di server.', 'finishTugas');
     }
 
-    // 2. Fallback Supabase HANYA jika backend unreachable (!err.response)
+    // 2. Fallback Supabase HANYA jika backend unreachable (!err.response) + Validasi ODP & Retur Atomik
     if (!backendHandled && isSupabaseConfigured()) {
+      const isPsbTask = String(matchedTask?.jenis_kerja || '').toLowerCase().includes('pasang');
+      const matchedOdpObj = odp.find(
+        o => String(o.kode_odp || '').toUpperCase() === String(odpId || '').toUpperCase() || Number(o.id) === Number(odpId)
+      );
+
+      // Validasi realtime port ODP saat closing PSB offline
+      if (isPsbTask && matchedOdpObj) {
+        const cap = Number(matchedOdpObj.kapasitas_port) || 8;
+        const used = Number(matchedOdpObj.port_terpakai) || 0;
+        if (used >= cap || String(matchedOdpObj.status || '').toLowerCase() === 'penuh') {
+          const msg = `ODP ${matchedOdpObj.kode_odp} sudah PENUH (${used}/${cap} port). Tidak dapat closing PSB pada ODP ini.`;
+          showToast(msg, 'error');
+          throw new Error(msg);
+        }
+        if (portOdp) {
+          const normPort = String(portOdp).replace(/^0+/, '') || String(portOdp);
+          const conflict = tugas.find(t => {
+            if (Number(t.id) === parsedTugasId) return false;
+            const st = String(t.status || '').toLowerCase().trim();
+            if (!['done', 'selesai', 'closed'].includes(st)) return false;
+            const sameOdp = Number(t.odp_id) === Number(matchedOdpObj.id) || String(t.odp_id || '').toUpperCase() === String(matchedOdpObj.kode_odp || '').toUpperCase();
+            if (!sameOdp || !t.port_odp) return false;
+            const tNorm = String(t.port_odp).replace(/^0+/, '') || String(t.port_odp);
+            return tNorm === normPort;
+          });
+          if (conflict) {
+            const msg = `Port ${portOdp} pada ODP ${matchedOdpObj.kode_odp} sudah terpakai oleh Tiket #${conflict.id}! Pilih port lain.`;
+            showToast(msg, 'error');
+            throw new Error(msg);
+          }
+        }
+      }
+
       const tsFallback = Date.now();
       const fallbackOntOnly = (!fotoRumah && proof) ? proof : null;
       const [fbSn, fbOpm, fbRumah, fbSisa, fbProof] = await Promise.all([
@@ -2184,7 +2716,11 @@ export function AppProvider({ children }) {
         : null;
       const waktuIso = new Date().toISOString();
 
-      const dbClosingPayload = {
+      const sanitizedKelebihan = kelebihanMaterial
+        ? { ...kelebihanMaterial, foto: fbSisa || kelebihanMaterial.foto || null }
+        : null;
+
+      let dbClosingPayload = {
         status: 'Done',
         foto_bukti: fbFotoBukti,
         foto_sn: fbSn,
@@ -2195,36 +2731,81 @@ export function AppProvider({ children }) {
         redaman_dbm: parsedRedamanNum,
         port_odp: portOdp || null,
         catatan_selesai: userNote || null,
-        waktu_selesai: waktuIso
+        waktu_selesai: waktuIso,
+        reconciliation: bastpData.reconciliation,
+        kelebihan_material: sanitizedKelebihan
       };
 
-      const { data: updateRes, error: updateErr } = await supabase
-        .from('tugas')
-        .update(dbClosingPayload)
-        .eq('id', parsedTugasId)
-        .select();
+      // Retur stok atomik dengan rollback jika closing gagal
+      const appliedReturns = [];
+      if (shouldReturnToGudang && Array.isArray(reconciliation)) {
+        try {
+          for (const item of reconciliation) {
+            const sisa = Number(item.jumlah_sisa) || 0;
+            if (sisa > 0 && item.barang_id) {
+              const bid = Number(item.barang_id);
+              const { data: liveB, error: liveErr } = await supabase.from('barang').select('id, stok').eq('id', bid).single();
+              if (liveErr || !liveB) throw new Error(`Barang #${bid} tidak ditemukan saat proses retur.`);
+              const prevStok = Number(liveB.stok) || 0;
+              const newStok = prevStok + sisa;
+              const { error: retErr } = await supabase.from('barang').update({ stok: newStok }).eq('id', bid).eq('stok', prevStok);
+              if (retErr) throw new Error(retErr.message || 'Gagal mencatat retur stok secara atomik.');
+              appliedReturns.push({ id: bid, prevStok, newStok });
+              srvReturnedBarang.push({ id: bid, stok: newStok });
+            }
+          }
+        } catch (retEx) {
+          for (const adj of appliedReturns) {
+            await supabase.from('barang').update({ stok: adj.prevStok }).eq('id', adj.id);
+          }
+          showToast(retEx.message || 'Retur stok gagal — transaksi dibatalkan (rollback).', 'error');
+          throw retEx;
+        }
+      }
+
+      // Schema-adaptive update tugas (otomatis hapus kolom opsional jika belum ditambahkan di Supabase)
+      let updateRes = null;
+      let updateErr = null;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const resUpd = await supabase.from('tugas').update(dbClosingPayload).eq('id', parsedTugasId).select();
+        updateRes = resUpd.data;
+        updateErr = resUpd.error;
+        if (!updateErr) break;
+        const msg = String(updateErr.message || '');
+        const colMatch = msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?/i);
+        if (colMatch && Object.prototype.hasOwnProperty.call(dbClosingPayload, colMatch[1])) {
+          const nextP = { ...dbClosingPayload };
+          delete nextP[colMatch[1]];
+          dbClosingPayload = nextP;
+        } else {
+          break;
+        }
+      }
 
       if (updateErr) {
+        // Rollback seluruh retur stok jika update tugas gagal!
+        for (const adj of appliedReturns) {
+          await supabase.from('barang').update({ stok: adj.prevStok }).eq('id', adj.id);
+        }
         const dbMsg = updateErr.message || 'Gagal menyimpan closing BASTP ke database.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
       }
 
-      if (!updateRes || updateRes.length === 0) {
-        const matched = tugas.find(t => Number(t.id) === parsedTugasId);
-        const { error: insertErr } = await supabase.from('tugas').insert([{
-          id: parsedTugasId,
-          pimpinan_id: Number(matched?.pimpinan_id) || 1,
-          teknisi_id: Number(matched?.teknisi_id) || currentUser?.id || 8,
-          jenis_kerja: matched?.jenis_kerja || 'Pasang Baru',
-          lokasi: matched?.lokasi || 'Koto Nan IV Payakumbuh',
-          broadcast_status: 'sent',
-          ...dbClosingPayload
-        }]);
-        if (insertErr) {
-          const dbMsg = insertErr.message || 'Gagal menyimpan data tugas closing ke database.';
-          showToast(dbMsg, 'error');
-          throw new Error(dbMsg);
+      // Update port_terpakai ODP secara realtime di Supabase jika PSB
+      if (isPsbTask && matchedOdpObj) {
+        const cap = Number(matchedOdpObj.kapasitas_port) || 8;
+        const newPort = Math.min(cap, (Number(matchedOdpObj.port_terpakai) || 0) + 1);
+        const ratio = newPort / cap;
+        const newSt = ratio >= 1 ? 'Penuh' : ratio >= 0.7 ? 'Hampir Penuh' : 'Tersedia';
+        const { data: updOdp } = await supabase
+          .from('odp')
+          .update({ port_terpakai: newPort, status: newSt })
+          .eq('id', matchedOdpObj.id)
+          .select()
+          .single();
+        if (updOdp) {
+          srvOdpUpdated = { ...updOdp, alamat: updOdp.alamat || updOdp.nama_lokasi, nama_lokasi: updOdp.nama_lokasi || updOdp.alamat };
         }
       }
 
@@ -2239,46 +2820,36 @@ export function AppProvider({ children }) {
       };
     }
 
-    // 3. Setelah /close sukses, proses retur kelebihan material (Backend-First + strict offline fallback)
-    if (isPayloadObject && argPhotoOrPayload.retur_ke_gudang && Array.isArray(reconciliation)) {
-      await Promise.all(reconciliation.map(async (item) => {
-        const sisa = Number(item.jumlah_sisa) || 0;
-        if (sisa > 0 && item.barang_id) {
-          const barangId = Number(item.barang_id);
-          let returBackendHandled = false;
-          try {
-            const stokRes = await api.patch(`/barang/${barangId}/stok`, { jumlah_tambah: sisa });
-            if (stokRes.data?.success) {
-              returBackendHandled = true;
-            }
-          } catch (stokErr) {
-            if (stokErr?.response) {
-              console.warn('[finishTugas Retur] Backend error:', extractServerErrorMessage(stokErr));
-              return;
-            }
-          }
-
-          if (!returBackendHandled && isSupabaseConfigured()) {
-            try {
-              const currentB = barang.find(x => Number(x.id) === barangId);
-              const updatedStok = (Number(currentB?.stok) || 0) + sisa;
-              await supabase.from('barang').update({ stok: updatedStok }).eq('id', barangId);
-            } catch (err) {
-              console.warn('[finishTugas Retur] Gagal sync stok retur ke Supabase:', err);
-            }
-          }
-
-          setBarang(prev => prev.map(b => {
-            if (Number(b.id) === barangId) {
-              return { ...b, stok: Number(b.stok) + sisa };
-            }
-            return b;
-          }));
+    // 3. Sinkronkan stok retur absolut ke state React (TIDAK pernah memanggil PATCH stok kedua kali!)
+    if (Array.isArray(srvReturnedBarang) && srvReturnedBarang.length > 0) {
+      setBarang(prev => prev.map(b => {
+        const matched = srvReturnedBarang.find(rb => Number(rb.id) === Number(b.id));
+        if (matched && matched.stok !== undefined) {
+          return { ...b, stok: Number(matched.stok) };
         }
+        return b;
       }));
     }
 
-    // 4. Simpan status selesai permanen di penyimpanan lokal & perbarui state lokal
+    // 4. Simpan metadata BASTP (reconciliation & kelebihan_material) agar tetap utuh setelah refresh
+    const finalKelebihan = kelebihanMaterial
+      ? { ...kelebihanMaterial, foto: persistedFields.foto_sisa || kelebihanMaterial.foto || null }
+      : null;
+
+    saveBastpMetaEntry(parsedTugasId, {
+      odp_id: odpId,
+      port_odp: persistedFields.port_odp,
+      redaman_dbm: persistedFields.redaman_dbm,
+      sn_ont: persistedFields.sn_ont,
+      foto_bukti: persistedFields.foto_bukti,
+      foto_sn: persistedFields.foto_sn,
+      foto_opm: persistedFields.foto_opm,
+      foto_rumah: persistedFields.foto_rumah,
+      foto_sisa: persistedFields.foto_sisa,
+      reconciliation: bastpData.reconciliation,
+      kelebihan_material: finalKelebihan
+    });
+
     try {
       const doneList = JSON.parse(localStorage.getItem('sto_done_tasks') || '[]');
       if (!doneList.includes(parsedTugasId)) {
@@ -2298,13 +2869,15 @@ export function AppProvider({ children }) {
         return {
           ...t,
           status: "Done",
-          kelebihan_material: kelebihanMaterial,
-          reconciliation: reconciliation,
+          kelebihan_material: finalKelebihan,
+          reconciliation: bastpData.reconciliation,
           odp_id: odpId,
           ...persistedFields,
           bastp: {
             ...(t.bastp || bastpData),
             ...persistedFields,
+            kelebihan_material: finalKelebihan,
+            reconciliation: bastpData.reconciliation,
             waktu_closing: persistedFields.waktu_selesai || formattedDate
           }
         };
@@ -2338,11 +2911,13 @@ export function AppProvider({ children }) {
       }));
     }
 
-    // Update status serial number ONT di penyimpanan lokal agar statusnya otomatis Terpasang & terlacak lengkap
+    // Update status serial number ONT di state React & localStorage agar statusnya otomatis Terpasang
     try {
-      const storedOnts = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
-      const updatedOnts = storedOnts.map(s => {
-        if (s.sn === snOnt || Number(s.tugas_id) === parsedTugasId) {
+      const baseOnts = Array.isArray(ontSerials) && ontSerials.length > 0
+        ? ontSerials
+        : JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
+      const updatedOnts = baseOnts.map(s => {
+        if ((snOnt && s.sn === snOnt) || Number(s.tugas_id) === parsedTugasId) {
           return {
             ...s,
             status: 'Terpasang',
@@ -2355,25 +2930,27 @@ export function AppProvider({ children }) {
             foto_sn: persistedFields.foto_sn || null,
             foto_opm: persistedFields.foto_opm || null,
             foto_rumah: persistedFields.foto_rumah || null,
-            redaman_dbm: isPayloadObject ? argPhotoOrPayload.redaman_dbm : '-18.5',
-            odp_id: isPayloadObject ? argPhotoOrPayload.odp_id : 'ODP-PYK-FA/001',
-            port_odp: isPayloadObject ? argPhotoOrPayload.port_odp : '01',
+            redaman_dbm: persistedFields.redaman_dbm || null,
+            odp_id: odpId || s.odp_id || null,
+            port_odp: persistedFields.port_odp || s.port_odp || null,
             bastp_no: bastpData.nomor_bastp,
             waktu_pasang: formattedDate
           };
         }
         return s;
       });
+      setOntSerials(updatedOnts);
       localStorage.setItem('sto_ont_serials', JSON.stringify(updatedOnts));
     } catch {}
 
-    showToast(`Tiket #${parsedTugasId} berhasil diselesaikan! Status ONT ${snOnt} di gudang otomatis menjadi TERPASANG.`, "success");
+    showToast(`Tiket #${parsedTugasId} berhasil diselesaikan! BASTP & status stok/ONT telah tersinkronisasi.`, "success");
     return {
       ...bastpData,
       ...persistedFields,
+      kelebihan_material: finalKelebihan,
       waktu_closing: persistedFields.waktu_selesai || bastpData.waktu_closing
     };
-  }, [tugas, barang, currentUser, broadcastLiveSignal, showToast]);
+  }, [tugas, barang, odp, ontSerials, currentUser, broadcastLiveSignal, showToast]);
 
   const updateBarang = useCallback(async (id, updatedFields) => {
     const parsedId = parseInt(id, 10);
@@ -2741,8 +3318,8 @@ export function AppProvider({ children }) {
   const closeTugas = useCallback(async (id, closingData = {}) => {
     const parsedId = parseInt(id, 10);
     const targetTask = tugas.find(t => Number(t.id) === parsedId);
-    const odpIdOrKode = closingData.odp_id || targetTask?.odp_id || targetTask?.odp_kode || 'ODP-PYK-FA/001';
-    const proof = closingData.foto_ont || targetTask?.foto_bukti || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=600&auto=format&fit=crop&q=80';
+    const odpIdOrKode = closingData.odp_id || targetTask?.odp_id || targetTask?.odp_kode || null;
+    const proof = closingData.foto_ont || targetTask?.foto_bukti || null;
 
     // 1. Jalur Utama: Panggil Express Backend API SEBELUM ubah state ODP/tugas
     let backendHandled = false;
@@ -2807,9 +3384,9 @@ export function AppProvider({ children }) {
     setTugas(prev => prev.map(t => Number(t.id) === parsedId ? {
       ...t,
       status: 'Done',
-      sn_ont: srvTugas?.sn_ont || closingData.sn_ont || t.sn_ont || 'ZTEGC8B90112',
+      sn_ont: srvTugas?.sn_ont || closingData.sn_ont || t.sn_ont || null,
       sn_status: 'Active',
-      redaman_dbm: (srvTugas?.redaman_dbm !== null && srvTugas?.redaman_dbm !== undefined) ? String(srvTugas.redaman_dbm) : (closingData.redaman_dbm || -18.5),
+      redaman_dbm: (srvTugas?.redaman_dbm !== null && srvTugas?.redaman_dbm !== undefined) ? String(srvTugas.redaman_dbm) : (closingData.redaman_dbm || null),
       foto_bukti: srvTugas?.foto_bukti || proof,
       foto_sn: srvTugas?.foto_sn || t.foto_sn,
       foto_opm: srvTugas?.foto_opm || t.foto_opm,
@@ -2846,105 +3423,161 @@ export function AppProvider({ children }) {
     showToast(`🔥 Tiket #${parsedId} Resmi Ditutup (Selesai)! Port ODP bertambah & WebGIS telah diperbarui!`, 'success');
   }, [tugas, broadcastLiveSignal, showToast]);
 
-  // CRUD WebGIS ODP (Optical Distribution Point)
+  // CRUD WebGIS ODP (Optical Distribution Point) - 100% Sinkron Supabase + Schema-Adaptive + Broadcast Realtime
   const addOdp = useCallback(async (odpData) => {
-    const newId = odp.length > 0 ? Math.max(...odp.map(o => Number(o.id) || 0)) + 1 : 1;
+    const cleanKode = String(odpData.kode_odp || '').toUpperCase().trim();
+    if (!cleanKode) {
+      const msg = 'Kode ODP wajib diisi!';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const parsedCap = Math.max(1, parseInt(odpData.kapasitas_port, 10) || 8);
+    const parsedUsed = Math.min(parsedCap, Math.max(0, parseInt(odpData.port_terpakai, 10) || 0));
+    const ratio = parsedUsed / parsedCap;
+    const computedStatus = ratio >= 1 ? 'Penuh' : ratio >= 0.7 ? 'Hampir Penuh' : 'Tersedia';
+
     const newOdpItem = {
-      id: newId,
-      kode_odp: (odpData.kode_odp || `ODP-PYK-FA/${String(newId).padStart(3, '0')}`).toUpperCase().trim(),
-      nama_lokasi: odpData.nama_lokasi || 'Titik Distribusi ODP Payakumbuh',
-      latitude: parseFloat(odpData.latitude) || STO_COORDINATES.lat,
-      longitude: parseFloat(odpData.longitude) || STO_COORDINATES.lng,
-      kapasitas_port: parseInt(odpData.kapasitas_port, 10) || 8,
-      port_terpakai: parseInt(odpData.port_terpakai, 10) || 0,
-      redaman_dbm: parseFloat(odpData.redaman_dbm) || -18.5,
-      status: odpData.status || 'Tersedia',
+      kode_odp: cleanKode,
+      nama_lokasi: (odpData.nama_lokasi || odpData.alamat || 'Titik Distribusi ODP Payakumbuh').trim(),
+      alamat: (odpData.alamat || odpData.nama_lokasi || 'Titik Distribusi ODP Payakumbuh').trim(),
+      latitude: Number(parseFloat(odpData.latitude).toFixed(6)) || STO_COORDINATES.lat,
+      longitude: Number(parseFloat(odpData.longitude).toFixed(6)) || STO_COORDINATES.lng,
+      kapasitas_port: parsedCap,
+      port_terpakai: parsedUsed,
+      redaman_dbm: odpData.redaman_dbm !== undefined && odpData.redaman_dbm !== '' ? parseFloat(odpData.redaman_dbm) : -18.5,
+      status: odpData.status || computedStatus,
       keterangan: odpData.keterangan || ''
     };
 
     // 1. Jalur Utama: Sync ke Express Backend API (Express meng-insert ke Supabase)
     let backendHandled = false;
+    let savedRow = null;
     try {
       const res = await api.post('/odp', newOdpItem);
-      if (res.data?.success) {
+      if (res.data?.success && (res.data?.data?.id || res.data?.data?.odp?.id)) {
         backendHandled = true;
-        const realId = res.data?.data?.id || res.data?.data?.odp?.id;
-        if (realId) newOdpItem.id = realId;
+        savedRow = res.data?.data?.odp || res.data?.data;
       }
     } catch (apiErr) {
       handleApiMutationError(apiErr, showToast, 'Gagal mendaftarkan titik ODP baru di server.', 'addOdp');
     }
 
-    // 2. Direct Supabase Fallback HANYA jika Backend offline (!err.response)
+    // 2. Direct Supabase Fallback HANYA jika Backend offline (!err.response) - Schema-Adaptive
     if (!backendHandled && isSupabaseConfigured()) {
       const supabasePayload = {
         kode_odp: newOdpItem.kode_odp,
-        alamat: newOdpItem.alamat || newOdpItem.nama_lokasi || 'Koto Nan IV Payakumbuh',
+        alamat: newOdpItem.alamat,
         latitude: newOdpItem.latitude,
         longitude: newOdpItem.longitude,
         kapasitas_port: newOdpItem.kapasitas_port,
         port_terpakai: newOdpItem.port_terpakai,
-        status: newOdpItem.status
+        status: newOdpItem.status,
+        redaman_dbm: newOdpItem.redaman_dbm,
+        keterangan: newOdpItem.keterangan
       };
 
-      const { data, error: dbErr } = await supabase.from('odp').insert([supabasePayload]).select();
-      if (dbErr) {
-        const dbMsg = dbErr.message || 'Gagal menyimpan titik ODP ke database.';
+      const { data, error: dbErr } = await executeOdpSupabaseMutation('insert', supabasePayload);
+      if (dbErr || !data) {
+        const dbMsg = dbErr?.message || 'Gagal menyimpan titik ODP ke database Supabase.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
       }
-      if (data && data.length > 0) {
-        newOdpItem.id = data[0].id;
-        newOdpItem.alamat = data[0].alamat;
-        newOdpItem.nama_lokasi = data[0].alamat;
-      }
+      savedRow = data;
     }
 
-    setOdp(prev => [newOdpItem, ...prev.filter(o => Number(o.id) !== Number(newOdpItem.id))]);
-    showToast(`Titik ODP '${newOdpItem.kode_odp}' berhasil didaftarkan ke WebGIS!`, "success");
-    return newOdpItem;
-  }, [odp, showToast]);
+    const finalOdp = {
+      ...newOdpItem,
+      ...(savedRow || {}),
+      id: savedRow?.id || (odp.length > 0 ? Math.max(...odp.map(o => Number(o.id) || 0)) + 1 : 1),
+      alamat: savedRow?.alamat || savedRow?.nama_lokasi || newOdpItem.alamat,
+      nama_lokasi: savedRow?.nama_lokasi || savedRow?.alamat || newOdpItem.nama_lokasi
+    };
+
+    setOdp(prev => [finalOdp, ...prev.filter(o => Number(o.id) !== Number(finalOdp.id))]);
+    broadcastLiveSignal('odp_tambah', finalOdp);
+    showToast(`Titik ODP '${finalOdp.kode_odp}' berhasil disimpan permanen ke WebGIS & Supabase!`, "success");
+    return finalOdp;
+  }, [odp, broadcastLiveSignal, showToast]);
 
   const updateOdp = useCallback(async (id, updatedFields) => {
     const parsedId = parseInt(id, 10);
+    if (!parsedId || Number.isNaN(parsedId)) {
+      const msg = 'ID titik ODP tidak valid!';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const cleanFields = { ...updatedFields };
+    if (cleanFields.kode_odp !== undefined) cleanFields.kode_odp = String(cleanFields.kode_odp).toUpperCase().trim();
+    if (cleanFields.latitude !== undefined) cleanFields.latitude = Number(parseFloat(cleanFields.latitude).toFixed(6));
+    if (cleanFields.longitude !== undefined) cleanFields.longitude = Number(parseFloat(cleanFields.longitude).toFixed(6));
+    if (cleanFields.kapasitas_port !== undefined) cleanFields.kapasitas_port = Math.max(1, parseInt(cleanFields.kapasitas_port, 10) || 8);
+    if (cleanFields.port_terpakai !== undefined) cleanFields.port_terpakai = Math.max(0, parseInt(cleanFields.port_terpakai, 10) || 0);
+    if (cleanFields.kapasitas_port !== undefined && cleanFields.port_terpakai !== undefined) {
+      cleanFields.port_terpakai = Math.min(cleanFields.kapasitas_port, cleanFields.port_terpakai);
+      const r = cleanFields.port_terpakai / cleanFields.kapasitas_port;
+      cleanFields.status = r >= 1 ? 'Penuh' : r >= 0.7 ? 'Hampir Penuh' : 'Tersedia';
+    }
+    if (cleanFields.nama_lokasi && !cleanFields.alamat) cleanFields.alamat = cleanFields.nama_lokasi;
+    if (cleanFields.alamat && !cleanFields.nama_lokasi) cleanFields.nama_lokasi = cleanFields.alamat;
 
     // 1. Sync ke Express Backend API (Single Source of Truth)
     let backendHandled = false;
+    let savedRow = null;
     try {
-      const res = await api.put(`/odp/${parsedId}`, updatedFields);
+      const res = await api.put(`/odp/${parsedId}`, cleanFields);
       if (res.data?.success) {
         backendHandled = true;
+        savedRow = res.data?.data || null;
       }
     } catch (apiErr) {
       handleApiMutationError(apiErr, showToast, 'Gagal memperbarui titik ODP di server.', 'updateOdp');
     }
 
-    // 2. Fallback Supabase HANYA jika Backend offline (!err.response)
+    // 2. Fallback Supabase HANYA jika Backend offline (!err.response) - Schema-Adaptive
     if (!backendHandled && isSupabaseConfigured()) {
       const supabaseUpdate = {};
-      if (updatedFields.kode_odp !== undefined) supabaseUpdate.kode_odp = updatedFields.kode_odp;
-      if (updatedFields.alamat !== undefined) supabaseUpdate.alamat = updatedFields.alamat;
-      if (updatedFields.nama_lokasi !== undefined && !supabaseUpdate.alamat) supabaseUpdate.alamat = updatedFields.nama_lokasi;
-      if (updatedFields.latitude !== undefined) supabaseUpdate.latitude = parseFloat(updatedFields.latitude);
-      if (updatedFields.longitude !== undefined) supabaseUpdate.longitude = parseFloat(updatedFields.longitude);
-      if (updatedFields.kapasitas_port !== undefined) supabaseUpdate.kapasitas_port = parseInt(updatedFields.kapasitas_port, 10);
-      if (updatedFields.port_terpakai !== undefined) supabaseUpdate.port_terpakai = parseInt(updatedFields.port_terpakai, 10);
-      if (updatedFields.status !== undefined) supabaseUpdate.status = updatedFields.status;
+      if (cleanFields.kode_odp !== undefined) supabaseUpdate.kode_odp = cleanFields.kode_odp;
+      if (cleanFields.alamat !== undefined) supabaseUpdate.alamat = cleanFields.alamat;
+      if (cleanFields.latitude !== undefined) supabaseUpdate.latitude = cleanFields.latitude;
+      if (cleanFields.longitude !== undefined) supabaseUpdate.longitude = cleanFields.longitude;
+      if (cleanFields.kapasitas_port !== undefined) supabaseUpdate.kapasitas_port = cleanFields.kapasitas_port;
+      if (cleanFields.port_terpakai !== undefined) supabaseUpdate.port_terpakai = cleanFields.port_terpakai;
+      if (cleanFields.status !== undefined) supabaseUpdate.status = cleanFields.status;
+      if (cleanFields.redaman_dbm !== undefined) supabaseUpdate.redaman_dbm = parseFloat(cleanFields.redaman_dbm);
+      if (cleanFields.keterangan !== undefined) supabaseUpdate.keterangan = cleanFields.keterangan;
 
-      const { error: dbErr } = await supabase.from('odp').update(supabaseUpdate).eq('id', parsedId);
-      if (dbErr) {
-        const dbMsg = dbErr.message || 'Gagal memperbarui titik ODP di database.';
+      const { data, error: dbErr } = await executeOdpSupabaseMutation('update', supabaseUpdate, parsedId);
+      if (dbErr || !data) {
+        const dbMsg = dbErr?.message || `Titik ODP #${parsedId} tidak ditemukan atau gagal diperbarui di database.`;
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
       }
+      savedRow = data;
     }
 
-    setOdp(prev => prev.map(o => Number(o.id) === parsedId ? { ...o, ...updatedFields } : o));
-    showToast("Data titik ODP berhasil diperbarui!", "success");
-  }, [showToast]);
+    const merged = {
+      ...cleanFields,
+      ...(savedRow || {}),
+      id: parsedId,
+      alamat: savedRow?.alamat || savedRow?.nama_lokasi || cleanFields.alamat,
+      nama_lokasi: savedRow?.nama_lokasi || savedRow?.alamat || cleanFields.nama_lokasi
+    };
+
+    setOdp(prev => prev.map(o => Number(o.id) === parsedId ? { ...o, ...merged } : o));
+    broadcastLiveSignal('odp_update', merged);
+    showToast("Data titik ODP berhasil diperbarui secara permanen!", "success");
+    return merged;
+  }, [broadcastLiveSignal, showToast]);
 
   const deleteOdp = useCallback(async (id) => {
     const parsedId = parseInt(id, 10);
+    if (!parsedId || Number.isNaN(parsedId)) {
+      const msg = 'ID titik ODP tidak valid!';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
 
     // 1. Sync ke Express Backend API (Single Source of Truth)
     let backendHandled = false;
@@ -2957,31 +3590,42 @@ export function AppProvider({ children }) {
       handleApiMutationError(apiErr, showToast, 'Gagal menghapus titik ODP di server.', 'deleteOdp');
     }
 
-    // 2. Fallback Supabase HANYA jika Backend offline (!err.response)
+    // 2. Fallback Supabase HANYA jika Backend offline (!err.response) - Lepas FK tugas sebelum delete permanen
     if (!backendHandled && isSupabaseConfigured()) {
-      const { error: dbErr } = await supabase.from('odp').delete().eq('id', parsedId);
+      await supabase.from('tugas').update({ odp_id: null }).eq('odp_id', parsedId);
+      const { data: deletedRows, error: dbErr } = await supabase
+        .from('odp')
+        .delete()
+        .eq('id', parsedId)
+        .select('id');
       if (dbErr) {
-        const dbMsg = dbErr.message || 'Gagal menghapus titik ODP dari database.';
+        const dbMsg = dbErr.message || 'Gagal menghapus titik ODP secara permanen dari database.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
+      }
+      if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+        const notFoundMsg = `Titik ODP #${parsedId} gagal dihapus permanen atau tidak ditemukan di database.`;
+        showToast(notFoundMsg, 'error');
+        throw new Error(notFoundMsg);
       }
     }
 
     setOdp(prev => prev.filter(o => Number(o.id) !== parsedId));
-    showToast("Titik ODP berhasil dihapus dari WebGIS!", "info");
-  }, [showToast]);
+    broadcastLiveSignal('odp_hapus', { id: parsedId });
+    showToast("Titik ODP berhasil dihapus permanen dari WebGIS & Supabase!", "info");
+    return true;
+  }, [broadcastLiveSignal, showToast]);
 
   // User Management & Verifikasi Registrasi Pegawai STO
   const addUser = useCallback(async (userData) => {
     const newId = users.length > 0 ? Math.max(...users.map(u => Number(u.id) || 0)) + 1 : 1;
-    const isCodeValid = userData.auth_code?.trim() === STO_CORPORATE_TOKEN || userData.auth_code?.trim() === 'STO2026';
-    const statusVerifikasi = userData.status_verifikasi || (isCodeValid ? 'Verified' : 'Pending Approval');
+    const rawCode = String(userData.kode_otorisasi || userData.auth_code || '').trim().toUpperCase();
+    const statusVerifikasi = userData.status_verifikasi || (rawCode === 'STO-PYK-2026' ? 'Verified' : 'Pending Approval');
 
     const newUser = {
       id: newId,
       nama_lengkap: userData.nama_lengkap,
       email: userData.email.toLowerCase().trim(),
-      password: userData.password || 'password123',
       role: userData.role || 'teknisi',
       status_verifikasi: statusVerifikasi,
       nik_pegawai: userData.nik_pegawai || `NIK-TA-${newId}`,
@@ -2991,6 +3635,7 @@ export function AppProvider({ children }) {
         ? 'Staff Logistik & Inventaris'
         : 'Teknisi Lapangan'
     };
+    const rawPassword = userData.password || 'password123';
 
     // 1. Registrasi via Backend API STO agar password otomatis dienkripsi Bcrypt
     let registeredViaBackend = false;
@@ -2998,13 +3643,15 @@ export function AppProvider({ children }) {
       const res = await api.post('/auth/register', {
         nama_lengkap: newUser.nama_lengkap,
         email: newUser.email,
-        password: newUser.password,
+        password: rawPassword,
         role: newUser.role,
-        status_verifikasi: statusVerifikasi
+        status_verifikasi: statusVerifikasi,
+        kode_otorisasi: rawCode
       });
       if (res.data?.success && res.data?.data?.user) {
         const backendUser = res.data.data.user;
         newUser.id = backendUser.id;
+        newUser.role = backendUser.role || newUser.role;
         newUser.status_verifikasi = backendUser.status_verifikasi || statusVerifikasi;
         registeredViaBackend = true;
       }
@@ -3017,10 +3664,10 @@ export function AppProvider({ children }) {
       const { data, error: dbErr } = await supabase.from('users').insert([{
         nama_lengkap: newUser.nama_lengkap,
         email: newUser.email,
-        password: newUser.password,
-        role: newUser.role,
+        password: rawPassword,
+        role: currentUser?.role === 'pimpinan' ? newUser.role : 'teknisi',
         status_verifikasi: statusVerifikasi
-      }]).select();
+      }]).select(SAFE_USER_COLUMNS);
 
       if (dbErr) {
         const dbMsg = dbErr.message || 'Gagal mendaftarkan akun pegawai ke database.';
@@ -3030,20 +3677,21 @@ export function AppProvider({ children }) {
 
       if (data && data.length > 0) {
         newUser.id = data[0].id;
+        newUser.role = data[0].role || newUser.role;
         newUser.status_verifikasi = data[0].status_verifikasi || statusVerifikasi;
       }
     }
 
-    setUsers(prev => dedupeUsersById([...prev, newUser]));
+    setUsers(prev => dedupeUsersById([...prev, stripUserSecrets(newUser)]));
 
-    if (statusVerifikasi === 'Verified') {
+    if (newUser.status_verifikasi === 'Verified') {
       showToast(`Akun ${newUser.nama_lengkap} (${newUser.role}) berhasil didaftarkan dan terverifikasi!`, 'success');
     } else {
       showToast(`Pendaftaran akun ${newUser.nama_lengkap} berhasil dikirim! Menunggu persetujuan Pimpinan STO.`, 'info');
     }
 
-    return newUser;
-  }, [users, showToast]);
+    return stripUserSecrets(newUser);
+  }, [users, currentUser?.role, showToast]);
 
   const approveUser = useCallback(async (userId) => {
     const parsedId = parseInt(userId, 10);
@@ -3150,21 +3798,6 @@ export function AppProvider({ children }) {
     localStorage.removeItem('sto_trackingGps');
     setTrackingGps(initialTrackingGps);
     showToast('Seluruh data GPS armada berhasil di-reset dan dibersihkan dari duplikasi!', 'success');
-  }, [showToast]);
-
-  // Reset State to Default Factory
-  const resetToFactoryDefault = useCallback(() => {
-    localStorage.clear();
-    setUsers(initialUsers);
-    setBarang(initialBarang);
-    setTugas(initialTugas);
-    setPermohonan(initialPermohonan);
-    setDetailPermohonan(initialDetailPermohonan);
-    setTrackingGps(initialTrackingGps);
-    setOdp(initialOdp);
-    setCurrentUser(initialUsers[0]);
-    setCurrentView('pimpinan');
-    showToast("Semua data berhasil direset ke pengaturan awal pabrik!", "info");
   }, [showToast]);
 
   // =========================================================================
@@ -3357,7 +3990,7 @@ export function AppProvider({ children }) {
     setSidebarCollapsed,
     toggleSidebar,
     currentUser,
-    setCurrentUser,
+    establishSession,
     currentView,
     setCurrentView,
     users,
@@ -3365,7 +3998,6 @@ export function AppProvider({ children }) {
     addUser,
     approveUser,
     rejectUser,
-    STO_CORPORATE_TOKEN,
     pelanggan,
     setPelanggan,
     saldoTeknisi,
@@ -3390,8 +4022,10 @@ export function AppProvider({ children }) {
     notification,
     setNotification,
     showToast,
-    login,
-    loginAsRole,
+    confirmDialog,
+    resolveConfirmDialog,
+    showConfirm,
+    showPrompt,
     logout,
     createTugas,
     requestMaterial,
@@ -3410,7 +4044,6 @@ export function AppProvider({ children }) {
     ontSerials,
     addOntSerials,
     deleteOntSerial,
-    resetToFactoryDefault,
     // Memoized helpers for child components
     openTasks,
     myActiveTasks,
@@ -3425,6 +4058,7 @@ export function AppProvider({ children }) {
     sidebarCollapsed,
     toggleSidebar,
     currentUser,
+    establishSession,
     currentView,
     users,
     addUser,
@@ -3449,8 +4083,10 @@ export function AppProvider({ children }) {
     deleteOdp,
     notification,
     showToast,
-    login,
-    loginAsRole,
+    confirmDialog,
+    resolveConfirmDialog,
+    showConfirm,
+    showPrompt,
     logout,
     createTugas,
     requestMaterial,
@@ -3469,7 +4105,6 @@ export function AppProvider({ children }) {
     ontSerials,
     addOntSerials,
     deleteOntSerial,
-    resetToFactoryDefault,
     openTasks,
     myActiveTasks,
     doneTasks,

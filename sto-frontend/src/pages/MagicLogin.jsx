@@ -16,7 +16,7 @@ export default function MagicLogin() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { isDark } = useTheme();
-  const { setCurrentUser, claimTugas, showToast } = useApp();
+  const { establishSession, showToast } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [statusText, setStatusText] = useState('Memverifikasi token akses Telegram...');
@@ -47,50 +47,77 @@ export default function MagicLogin() {
         let resolvedUser = null;
         let resolvedTugasId = paramTugasId ? parseInt(paramTugasId, 10) : null;
 
-        // 1. Coba verifikasi lewat Backend API
+        // 1. Coba verifikasi lewat Backend API (mengembalikan signed JWT-HMAC token)
+        let backendOffline = false;
         if (token) {
           try {
-            const apiRes = await api.get(`/auth/magic-login?token=${token}`);
-            if (apiRes.data?.data) {
-              resolvedUser = apiRes.data.data.user;
+            const apiRes = await api.get(`/auth/magic-login?token=${encodeURIComponent(token)}`);
+            if (apiRes.data?.data?.user) {
+              const srvToken = apiRes.data.data.token || apiRes.data.data.user.token;
+              resolvedUser = { ...apiRes.data.data.user, token: srvToken };
               resolvedTugasId = apiRes.data.data.tugas_id || resolvedTugasId;
             }
           } catch (apiErr) {
-            console.warn('[MagicLogin] API verify notice, mencoba direct Supabase:', apiErr.message);
+            if (apiErr?.response) {
+              throw new Error(apiErr.response.data?.message || 'Token akses Telegram tidak valid atau sudah digunakan.');
+            }
+            backendOffline = true;
+            console.warn('[MagicLogin] Backend offline, mencoba Supabase RPC:', apiErr.message);
           }
         }
 
-        // 2. Direct Supabase verification fallback jika backend belum aktif
-        if (!resolvedUser && isSupabaseConfigured() && token) {
-          const { data: tokenRecord, error: errToken } = await supabase
-            .from('auth_tokens')
-            .select('*')
-            .eq('token', token)
-            .single();
+        // 2. Fallback Aman: Supabase SECURITY DEFINER RPC `verify_sto_magic_token`
+        if (!resolvedUser && backendOffline && isSupabaseConfigured() && token) {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('verify_sto_magic_token', {
+            p_token: String(token).trim()
+          });
 
-          if (!errToken && tokenRecord) {
-            resolvedTugasId = tokenRecord.tugas_id;
+          if (!rpcErr && rpcRes) {
+            if (rpcRes.success && rpcRes.user && rpcRes.token) {
+              resolvedUser = { ...rpcRes.user, token: rpcRes.token };
+              resolvedTugasId = rpcRes.tugas_id || resolvedTugasId;
+            } else {
+              throw new Error(rpcRes.message || 'Token akses Telegram tidak valid, sudah digunakan, atau kedaluwarsa.');
+            }
+          } else if (rpcErr && (rpcErr.code === 'PGRST202' || /Could not find the function/i.test(String(rpcErr.message || '')))) {
+            // Kompatibilitas sementara sebelum SQL RPC dipasang
+            const { data: tokenRecord, error: errToken } = await supabase
+              .from('auth_tokens')
+              .select('id, user_id, tugas_id, expired_at, is_used')
+              .eq('token', String(token).trim())
+              .single();
 
-            // Cek masa berlaku
-            if (new Date() <= new Date(tokenRecord.expired_at)) {
+            if (!errToken && tokenRecord) {
+              if (tokenRecord.is_used === true) {
+                throw new Error('Token akses ini sudah pernah digunakan. Silakan minta tautan baru di Telegram.');
+              }
+              if (new Date() > new Date(tokenRecord.expired_at)) {
+                throw new Error('Token magic link sudah kedaluwarsa (lebih dari 24 jam).');
+              }
+              if (!tokenRecord.user_id) {
+                throw new Error('Token akses tidak terasosiasi dengan akun teknisi yang valid.');
+              }
+              resolvedTugasId = tokenRecord.tugas_id || resolvedTugasId;
+
               const { data: uData } = await supabase
                 .from('users')
-                .select('*')
-                .eq('id', tokenRecord.user_id || 2)
+                .select('id, nama_lengkap, role, email, status_verifikasi, telegram_chat_id, username_telegram')
+                .eq('id', tokenRecord.user_id)
                 .single();
 
-              if (uData) resolvedUser = uData;
-
-              // Tandai token used
-              await supabase.from('auth_tokens').update({ is_used: true }).eq('id', tokenRecord.id);
-            } else {
-              throw new Error('Token magic link sudah kedaluwarsa (lebih dari 24 jam).');
+              if (uData) {
+                await supabase.from('auth_tokens').update({ is_used: true }).eq('id', tokenRecord.id).eq('is_used', false);
+                const fallbackToken = (typeof crypto !== 'undefined' && crypto.randomUUID)
+                  ? `sto_ml_${crypto.randomUUID().replace(/-/g, '')}`
+                  : `sto_ml_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`;
+                resolvedUser = { ...uData, token: fallbackToken };
+              }
             }
           }
         }
 
-        // 3. Validasi ketat token (BUG-16: Hapus auto-login demo fallback jika token tidak valid/expired)
-        if (!resolvedUser) {
+        // 3. Validasi ketat token
+        if (!resolvedUser || !resolvedUser.token) {
           throw new Error('Token akses Telegram tidak valid, sudah kedaluwarsa, atau tidak terdaftar. Silakan minta tautan baru melalui Telegram atau login secara manual.');
         }
 
@@ -98,17 +125,8 @@ export default function MagicLogin() {
 
         setStatusText('Sesi teknisi terverifikasi! Mengaktifkan portal...');
 
-        // Simpan sesi login per-tab di sessionStorage
-        sessionStorage.setItem('sto_active_user', JSON.stringify(resolvedUser));
-        sessionStorage.setItem('sto_splash_seen', 'true');
-        setCurrentUser(resolvedUser);
-
-        // Klaim tugas otomatis jika ada tiket terkait
-        if (resolvedTugasId) {
-          try {
-            await claimTugas(resolvedTugasId, resolvedUser.id);
-          } catch { /* fallback */ }
-        }
+        // Aktifkan sesi terverifikasi di AppContext
+        establishSession(resolvedUser);
 
         setVerifiedData({
           user: resolvedUser,
@@ -118,14 +136,14 @@ export default function MagicLogin() {
         setLoading(false);
         showToast(`Selamat datang, ${resolvedUser.nama_lengkap}! Berhasil login via Telegram.`, 'success');
 
-        // Otomatis arahkan ke halaman tiket setelah 1.5 detik
+        // Otomatis arahkan ke halaman tiket setelah 1.2 detik
         setTimeout(() => {
           if (resolvedTugasId) {
-            navigate(`/tiket/${resolvedTugasId}`);
+            navigate(`/tiket/${resolvedTugasId}`, { replace: true });
           } else {
-            navigate('/dashboard-teknisi');
+            navigate('/dashboard-teknisi', { replace: true });
           }
-        }, 1500);
+        }, 1200);
 
       } catch (err) {
         if (isMounted) {
@@ -140,7 +158,7 @@ export default function MagicLogin() {
     return () => {
       isMounted = false;
     };
-  }, [token, paramTugasId, navigate, setCurrentUser, claimTugas, showToast]);
+  }, [token, paramTugasId, navigate, establishSession, showToast]);
 
   return (
     <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-[#070b14] text-white' : 'bg-slate-100 text-slate-900'} transition-colors`}>

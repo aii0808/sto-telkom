@@ -18,7 +18,8 @@ export default function WebGISTracking({
   const { isDark } = useTheme();
   const {
     odp = [],
-    deleteOdp
+    deleteOdp,
+    showConfirm
   } = useApp();
 
   const [selectedOdpId, setSelectedOdpId] = useState(initialSelectedOdpId);
@@ -51,9 +52,18 @@ export default function WebGISTracking({
     }
   };
 
-  const handleDeleteOdp = (id) => {
-    if (window.confirm('Yakin ingin menghapus titik ODP ini dari WebGIS?')) {
-      deleteOdp(id);
+  const handleDeleteOdp = async (point) => {
+    const confirmed = await showConfirm({
+      title: 'Hapus Titik ODP Permanen?',
+      message: `Apakah Anda yakin ingin menghapus titik ODP "${point.kode_odp}" (${point.alamat || point.nama_lokasi || 'Payakumbuh'}) dari WebGIS & Supabase?`,
+      confirmText: 'Ya, Hapus Permanen',
+      cancelText: 'Batal',
+      variant: 'danger'
+    });
+    if (confirmed) {
+      try {
+        await deleteOdp(point.id);
+      } catch {}
     }
   };
 
@@ -342,8 +352,8 @@ export default function WebGISTracking({
                         <div className={`text-xs font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
                           {point.kode_odp}
                         </div>
-                        <div className="text-[10px] text-slate-400">
-                          {Number(point.latitude).toFixed(4)}, {Number(point.longitude).toFixed(4)}
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {Number(point.latitude).toFixed(6)}, {Number(point.longitude).toFixed(6)}
                         </div>
                       </div>
                     </div>
@@ -397,7 +407,7 @@ export default function WebGISTracking({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteOdp(point.id);
+                          handleDeleteOdp(point);
                         }}
                         className="px-3.5 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95 transition"
                       >

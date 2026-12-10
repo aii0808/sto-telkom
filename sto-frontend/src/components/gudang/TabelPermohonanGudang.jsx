@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CheckCircle2,
   FileText,
@@ -24,6 +24,7 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
     detailPermohonan = [],
     tugas = [],
     users = [],
+    ontSerials = [],
     releaseMaterial,
     showToast
   } = useApp();
@@ -32,22 +33,37 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
   const [batchSnInputs, setBatchSnInputs] = useState({});
   const [batchModelInputs, setBatchModelInputs] = useState({});
   const [releasingId, setReleasingId] = useState(null);
+  const releaseLockRef = useRef(false);
 
-  // Daftar SN ONT yang ready/tersedia di gudang dari stok inventaris
+  // Daftar SN ONT yang benar-benar ready/tersedia di gudang (sinkron realtime dengan ontSerials)
   const availableOntSerials = useMemo(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
-      const ready = stored.filter(s => s.status === 'Tersedia' || s.status === 'Di Gudang');
-      if (ready.length > 0) return ready;
-    } catch {}
-    return [
-      { sn: 'ZTEGC8B90201', model: 'Modem ONT ZTE F670L Dual Band' },
-      { sn: 'ZTEGC8B90202', model: 'Modem ONT ZTE F670L Dual Band' },
-      { sn: 'ZTEGC8B90203', model: 'Modem ONT ZTE F670L Dual Band' },
-      { sn: 'ZTEGC8B90204', model: 'Modem ONT ZTE F670L Dual Band' },
-      { sn: 'HWTC8B90205', model: 'Modem ONT Huawei HG8245H5' }
-    ];
-  }, []);
+    const usedSns = new Set(
+      (tugas || [])
+        .map(t => String(t.sn_ont || t.assigned_sn_ont || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const source = Array.isArray(ontSerials) && ontSerials.length > 0
+      ? ontSerials
+      : (() => {
+          try {
+            return JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
+          } catch {
+            return [];
+          }
+        })();
+
+    const ready = source.filter(s => {
+      const snUpper = String(s?.sn || '').trim().toUpperCase();
+      if (!snUpper || usedSns.has(snUpper)) return false;
+      const st = String(s?.status || '').toLowerCase();
+      return st === 'tersedia' || st === 'di gudang';
+    });
+
+    if (ready.length > 0) return ready;
+
+    // Jika belum ada SN yang di-scan masuk lewat InputBarangGudang, kembalikan array kosong agar gudang menginput/scan SN asli fisik!
+    return [];
+  }, [ontSerials, tugas]);
 
   // Permohonan material masuk dari teknisi yang siap diserahkan oleh petugas gudang
   const approvedRequests = useMemo(() => {
@@ -92,33 +108,35 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
       });
   }, [permohonan, tugas, users, detailPermohonan, barang]);
 
-  // Otomatis salin/isi Serial Number ONT dari stok gudang yang ready
+  // Otomatis salin/isi Serial Number ONT HANYA dari stok SN gudang asli yang benar-benar terdaftar (tanpa nomor dummy palsu)
   useEffect(() => {
+    if (availableOntSerials.length === 0) return;
     let serialIdx = 0;
     const newSingleInputs = { ...snOntInputs };
     const newBatchInputs = { ...batchSnInputs };
+    const newBatchModels = { ...batchModelInputs };
     let hasChanges = false;
 
     approvedRequests.forEach((req) => {
       const isBatch = req.is_batch || (req.tugas_ids && req.tugas_ids.length > 1);
       const hasOnt = req.details.some(d => d.item?.nama_barang?.toLowerCase().includes('ont') || d.item?.nama_barang?.toLowerCase().includes('modem'));
-      
       if (!hasOnt) return;
 
       if (isBatch && req.tugas_ids) {
         req.tugas_ids.forEach(tid => {
           const key = `${req.id}_${tid}`;
-          if (!newBatchInputs[key]) {
-            const pick = availableOntSerials[serialIdx % availableOntSerials.length];
-            newBatchInputs[key] = pick?.sn || `ZTEGC8B902${String(serialIdx + 1).padStart(2, '0')}`;
+          if (!newBatchInputs[key] && serialIdx < availableOntSerials.length) {
+            const pick = availableOntSerials[serialIdx];
+            newBatchInputs[key] = pick.sn;
+            if (pick.model) newBatchModels[key] = pick.model;
             serialIdx++;
             hasChanges = true;
           }
         });
       } else {
-        if (!newSingleInputs[req.id]) {
-          const pick = availableOntSerials[serialIdx % availableOntSerials.length];
-          newSingleInputs[req.id] = pick?.sn || `ZTEGC8B902${String(serialIdx + 1).padStart(2, '0')}`;
+        if (!newSingleInputs[req.id] && serialIdx < availableOntSerials.length) {
+          const pick = availableOntSerials[serialIdx];
+          newSingleInputs[req.id] = pick.sn;
           serialIdx++;
           hasChanges = true;
         }
@@ -128,42 +146,44 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
     if (hasChanges) {
       setSnOntInputs(newSingleInputs);
       setBatchSnInputs(newBatchInputs);
+      setBatchModelInputs(newBatchModels);
     }
   }, [approvedRequests, availableOntSerials]);
 
   const handleRelease = async (reqId) => {
-    if (releasingId) return;
+    if (releasingId || releaseLockRef.current) return;
+
+    const target = permohonan.find(p => Number(p.id) === Number(reqId));
+    if (!target || target.status === 'Released') return;
+
+    if (target.status !== 'Approved') {
+      showToast('Permohonan belum disetujui Pimpinan.', 'error');
+      return;
+    }
+
+    releaseLockRef.current = true;
+    setReleasingId(reqId);
 
     try {
-      const target = permohonan.find(p => Number(p.id) === Number(reqId));
-      if (!target || target.status === 'Released') return;
-
-      if (target.status !== 'Approved') {
-        showToast('Permohonan belum disetujui Pimpinan.', 'error');
-        return;
-      }
-
-      setReleasingId(reqId);
-
       const isBatch = target?.is_batch || (target?.tugas_ids && target.tugas_ids.length > 1);
 
       if (isBatch && target.tugas_ids && target.tugas_ids.length > 0) {
         const allocations = {};
         target.tugas_ids.forEach(tid => {
           const key = `${reqId}_${tid}`;
-          const sn = batchSnInputs[key] || '';
+          const sn = String(batchSnInputs[key] || '').trim().toUpperCase();
           const model = batchModelInputs[key] || 'Modem ONT ZTE F670L Dual Band';
           allocations[tid] = { sn, model };
         });
         await releaseMaterial(reqId, allocations);
       } else {
-        const sn = snOntInputs[reqId] || null;
+        const sn = String(snOntInputs[reqId] || '').trim().toUpperCase() || null;
         await releaseMaterial(reqId, sn);
       }
-      showToast('Barang berhasil diserahkan ke teknisi! Status: Dalam Perjalanan.', 'success');
     } catch (err) {
       showToast(err.message || 'Gagal merilis barang.', 'error');
     } finally {
+      releaseLockRef.current = false;
       setReleasingId(null);
     }
   };

@@ -157,6 +157,21 @@ export default function ModalBASTP({ task, onClose }) {
     const waktuClosing =
       tItem.waktu_selesai || existing?.waktu_closing || existing?.waktu_selesai || null;
 
+    // Baca cadangan metadata rekonsiliasi & kelebihan material (agar tetap tampil 100% akurat setelah refresh)
+    let savedMeta = null;
+    try {
+      const metaStore = JSON.parse(localStorage.getItem('sto_bastp_meta') || '{}');
+      if (metaStore && metaStore[String(tItem.id)]) {
+        savedMeta = metaStore[String(tItem.id)];
+      }
+    } catch { /* ignore */ }
+
+    const resolvedKelebihan =
+      tItem.kelebihan_material || existing?.kelebihan_material || savedMeta?.kelebihan_material || null;
+
+    const pimpinanUser = (users || []).find(u => u.role === 'pimpinan');
+    const pimpinanNama = pimpinanUser?.nama_lengkap || 'Manager STO Payakumbuh';
+
     return {
       nomor_bastp: existing?.nomor_bastp || `BASTP/TA-PYK/${year}/${taskIdClean}`,
       odp_id: odpLabel,
@@ -165,6 +180,7 @@ export default function ModalBASTP({ task, onClose }) {
       redaman_dbm: redamanDbm,
       sn_ont: snOnt,
       teknisi_nama: teknisiNama,
+      pimpinan_nama: pimpinanNama,
       pelanggan_nama: cust.name || tItem.pelanggan_nama || 'Pelanggan Telkom',
       pelanggan_telp: cust.telp || tItem.pelanggan_telp || '-',
       lokasi: cust.address || tItem.lokasi || 'Koto Nan IV, Payakumbuh',
@@ -174,15 +190,17 @@ export default function ModalBASTP({ task, onClose }) {
       foto_sn: tItem.foto_sn || existing?.foto_sn || tItem.bastp?.foto_sn || null,
       foto_opm: tItem.foto_opm || existing?.foto_opm || tItem.bastp?.foto_opm || null,
       foto_rumah: tItem.foto_rumah || tItem.foto_bukti || existing?.foto_rumah || tItem.bastp?.foto_rumah || null,
-      foto_sisa: tItem.foto_sisa || tItem.kelebihan_material?.foto || existing?.kelebihan_material?.foto || existing?.foto_sisa || null,
-      kelebihan_material: tItem.kelebihan_material || existing?.kelebihan_material || null,
+      foto_sisa: tItem.foto_sisa || resolvedKelebihan?.foto || existing?.foto_sisa || null,
+      kelebihan_material: resolvedKelebihan,
       jenis_kerja: tItem.jenis_kerja || task.jenis_kerja || 'Pasang Baru (PSB)',
       reconciliation: (() => {
-        const hasLeftover = tItem.kelebihan_material?.ada || existing?.kelebihan_material?.ada || false;
-        const rawRec = tItem.reconciliation || existing?.reconciliation;
+        const rawRec = tItem.reconciliation || existing?.reconciliation || savedMeta?.reconciliation;
+        const hasLeftover =
+          resolvedKelebihan?.ada ||
+          (Array.isArray(rawRec) && rawRec.some(item => (Number(item.jumlah_sisa) || 0) > 0)) ||
+          false;
         if (Array.isArray(rawRec) && rawRec.length > 0) {
           return rawRec.map(item => {
-            // Jika teknisi memilih tidak ada sisa barang, kunci sisa = 0 dan terpakai = diambil
             if (!hasLeftover) {
               return {
                 ...item,
@@ -503,9 +521,15 @@ export default function ModalBASTP({ task, onClose }) {
                                 {m.jumlah_sisa || 0} {m.satuan}
                               </td>
                               <td className="py-1 px-2.5 text-right">
-                                <span className="text-[9px] font-bold text-emerald-600">
-                                  TERPASANG
-                                </span>
+                                {Number(m.jumlah_sisa) > 0 ? (
+                                  <span className="text-[9px] font-bold text-amber-600">
+                                    TERPASANG &amp; RETUR
+                                  </span>
+                                ) : (
+                                  <span className="text-[9px] font-bold text-emerald-600">
+                                    TERPASANG
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           ))
@@ -679,7 +703,7 @@ export default function ModalBASTP({ task, onClose }) {
                   <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
                     <div className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">Pimpinan STO</div>
                     <div className="h-10 flex items-center justify-center border-y border-dashed border-slate-300 my-0.5 font-bold text-[11px] text-slate-900">
-                      ( Robby Permana Putra )
+                      ( {bastp.pimpinan_nama} )
                     </div>
                     <p className="text-[9px] text-slate-500">Manager STO Payakumbuh</p>
                   </div>

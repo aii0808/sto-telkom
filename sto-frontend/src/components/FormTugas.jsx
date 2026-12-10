@@ -36,15 +36,36 @@ function FormTugas({ onCreated }) {
     }
   })() || { id: 1, nama_lengkap: 'Robby Permana Putra' };
 
-  // Set default ODP jika data ODP telah termuat
+  const isPsbJob = (jk = jenisKerja) => {
+    const s = String(jk || '').toLowerCase();
+    return s.includes('pasang baru') || s.includes('psb');
+  };
+
+  const getOdpRemainingPorts = (o) => {
+    const cap = Number(o?.kapasitas_port) || 8;
+    const used = Number(o?.port_terpakai) || 0;
+    return Math.max(0, cap - used);
+  };
+
+  const isOdpFullOrUnavailableForPsb = (o) => {
+    if (!o) return false;
+    return getOdpRemainingPorts(o) <= 0 || String(o.status || '').toLowerCase() === 'penuh';
+  };
+
+  // Set default ODP yang masih memiliki port kosong (untuk PSB) jika data ODP telah termuat
   useEffect(() => {
     if (odp.length > 0 && !selectedOdpId) {
-      setSelectedOdpId(String(odp[0].id));
-      if (odp[0].alamat || odp[0].nama_lokasi) {
-        setLokasi(odp[0].alamat || odp[0].nama_lokasi);
+      const preferred = isPsbJob(jenisKerja)
+        ? (odp.find(o => !isOdpFullOrUnavailableForPsb(o)) || odp[0])
+        : odp[0];
+      if (preferred) {
+        setSelectedOdpId(String(preferred.id));
+        if (preferred.alamat || preferred.nama_lokasi) {
+          setLokasi(preferred.alamat || preferred.nama_lokasi);
+        }
       }
     }
-  }, [odp, selectedOdpId]);
+  }, [odp, selectedOdpId, jenisKerja]);
 
   // Handle pergantian ODP terpilih
   const handleOdpChange = (e) => {
@@ -65,22 +86,31 @@ function FormTugas({ onCreated }) {
     setPesan('');
     setIsSubmitting(true);
 
-    const targetOdp = odp.find(o => String(o.id) === String(selectedOdpId)) || {
-      id: 1,
-      kode_odp: 'ODP-PYK-FA/001'
-    };
+    const targetOdp = odp.find(o => String(o.id) === String(selectedOdpId)) || null;
+
+    // Validasi Realtime Port ODP Penuh untuk Pasang Baru (PSB)
+    if (isPsbJob(jenisKerja) && targetOdp && isOdpFullOrUnavailableForPsb(targetOdp)) {
+      const fullMsg = `ODP ${targetOdp.kode_odp} sudah PENUH (${targetOdp.port_terpakai}/${targetOdp.kapasitas_port} port terpakai)! Pilih titik ODP lain yang masih memiliki port kosong untuk Pasang Baru (PSB).`;
+      setError(fullMsg);
+      showToast(fullMsg, 'error');
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      return;
+    }
 
     const assignedId = selectedTeknisiId && selectedTeknisiId !== '99' ? Number(selectedTeknisiId) : 99;
     const taskPayload = {
       pimpinan_id: user.id || 1,
       teknisi_id: assignedId,
       jenis_kerja: jenisKerja,
-      pelanggan_nama: pelangganNama || 'Pelanggan IndiHome Payakumbuh',
-      pelanggan_telp: pelangganTelp || '0812-6789-0123',
+      pelanggan_nama: pelangganNama.trim() || 'Pelanggan IndiHome Payakumbuh',
+      pelanggan_telp: pelangganTelp.trim() || '',
       lokasi,
       keterangan,
-      odp_id: targetOdp.id ? Number(targetOdp.id) : 1,
-      odp_kode: targetOdp.kode_odp || 'ODP-PYK-FA/001',
+      odp_id: targetOdp?.id ? Number(targetOdp.id) : null,
+      odp_kode: targetOdp?.kode_odp || null,
+      target_lat: targetOdp?.latitude ?? null,
+      target_lng: targetOdp?.longitude ?? null,
       status: 'menunggu'
     };
 
@@ -168,11 +198,15 @@ function FormTugas({ onCreated }) {
                   : 'bg-white border-slate-300 text-amber-600 focus:border-rose-500'
               }`}
             >
-              {odp.map(o => (
-                <option key={o.id} value={o.id}>
-                  {o.kode_odp} - {o.alamat || o.nama_lokasi} (Sisa Port: {(Number(o.kapasitas_port) || 8) - (Number(o.port_terpakai) || 0)})
-                </option>
-              ))}
+              {odp.map(o => {
+                const sisa = getOdpRemainingPorts(o);
+                const fullForPsb = isPsbJob(jenisKerja) && isOdpFullOrUnavailableForPsb(o);
+                return (
+                  <option key={o.id} value={o.id} disabled={fullForPsb}>
+                    {o.kode_odp} - {o.alamat || o.nama_lokasi} {sisa <= 0 || o.status === 'Penuh' ? '[PORT PENUH — Tidak Dapat Dipakai PSB]' : `(Sisa Port: ${sisa}/${o.kapasitas_port || 8})`}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

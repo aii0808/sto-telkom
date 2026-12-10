@@ -47,7 +47,7 @@ export default function ModalDetailRiwayatTeknisi({
   onNavigateToTracking
 }) {
   const { isDark } = useTheme();
-  const { tugas, deleteTugas, showToast } = useApp();
+  const { tugas, deleteTugas, showToast, showConfirm } = useApp();
   const [deletingId, setDeletingId] = useState(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
 
@@ -60,7 +60,14 @@ export default function ModalDetailRiwayatTeknisi({
 
   // Hapus single tiket dari Supabase dan state
   const handleDeleteTask = async (taskId) => {
-    if (!window.confirm(`Yakin ingin menghapus tiket #${taskId} dari database Supabase? Data riwayat ini akan dihapus permanen.`)) {
+    const ok = await showConfirm({
+      title: `Hapus Riwayat Tiket #${taskId}?`,
+      message: `Tiket #${taskId} akan dihapus permanen dari database Supabase.`,
+      variant: 'danger',
+      confirmText: 'Ya, Hapus Permanen',
+      cancelText: 'Batal'
+    });
+    if (!ok) {
       return;
     }
 
@@ -76,11 +83,18 @@ export default function ModalDetailRiwayatTeknisi({
     }
   };
 
-  // Hapus semua riwayat tugas teknisi ini dari Supabase (Reset untuk persiapan data real)
+  // Hapus semua riwayat tugas teknisi ini dari Supabase
   const handleDeleteAllHistory = async () => {
     if (techTasks.length === 0) return;
 
-    if (!window.confirm(`PERINGATAN: Anda akan menghapus SELURUH ${techTasks.length} riwayat tiket tugas atas nama ${teknisi.nama_lengkap} dari database Supabase.\n\nGunakan fitur ini untuk membersihkan data testing sebelum memasukkan data riil operasional.\n\nLanjutkan?`)) {
+    const ok = await showConfirm({
+      title: `Hapus ${techTasks.length} Riwayat Tiket?`,
+      message: `Seluruh ${techTasks.length} riwayat tiket atas nama ${teknisi.nama_lengkap} akan dihapus permanen dari database Supabase. Tindakan ini tidak dapat dibatalkan.`,
+      variant: 'danger',
+      confirmText: 'Ya, Hapus Semua',
+      cancelText: 'Batal'
+    });
+    if (!ok) {
       return;
     }
 

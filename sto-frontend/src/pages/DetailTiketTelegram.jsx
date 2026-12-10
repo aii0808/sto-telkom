@@ -40,6 +40,7 @@ export default function DetailTiketTelegram() {
 
   const {
     currentUser,
+    users = [],
     tugas,
     odp,
     barang = [],
@@ -317,7 +318,16 @@ export default function DetailTiketTelegram() {
   }
 
   const isClosed = task.status === 'Closed' || task.status === 'Done';
-  const isOpen = task.status === 'Open' || task.status === 'menunggu';
+  const rawTaskStatus = String(task.status || '').toLowerCase().trim();
+  const hasRealOwner = task.teknisi_id != null && Number(task.teknisi_id) !== 0 && Number(task.teknisi_id) !== 99;
+  const isOpen = !hasRealOwner && (rawTaskStatus === 'open' || rawTaskStatus === 'menunggu' || rawTaskStatus === '');
+  const isOwnedByOther =
+    hasRealOwner &&
+    currentUser?.role !== 'pimpinan' &&
+    Number(task.teknisi_id) !== Number(currentUser?.id);
+  const ownerTechName = hasRealOwner
+    ? (users.find(u => Number(u.id) === Number(task.teknisi_id))?.nama_lengkap || `Teknisi #${task.teknisi_id}`)
+    : null;
 
   // Indikator Rasio ODP
   const ratio = (targetOdp.port_terpakai || 0) / (targetOdp.kapasitas_port || 8);
@@ -386,6 +396,19 @@ export default function DetailTiketTelegram() {
             Akses Terverifikasi Bot
           </span>
         </div>
+
+        {/* Banner Proteksi Anti-Pembajakan Tiket */}
+        {isOwnedByOther && (
+          <div className="p-4 rounded-2xl border-2 bg-rose-950/50 border-rose-500/60 text-rose-200 text-xs flex items-start gap-3 shadow-lg">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-black text-rose-300 text-sm">🔒 Tiket Terkunci — Sedang Dikerjakan Teknisi Lain</div>
+              <p className="mt-0.5 leading-relaxed">
+                Tiket #{task.id} berstatus <strong>{task.status}</strong> dan sudah dimiliki oleh <strong>{ownerTechName}</strong>. Anda hanya dapat melihat informasi tiket (read-only) dan tidak dapat mengambil alih atau memproses pekerjaan ini.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Card 1: Rincian Pelanggan & Acuan ODP WebGIS */}
         <div className={`p-5 rounded-3xl border ${isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200 shadow-sm'} space-y-4`}>
@@ -456,8 +479,8 @@ export default function DetailTiketTelegram() {
             </span>
           </div>
 
-          {/* Tombol Ambil Tiket jika masih open */}
-          {isOpen && (
+          {/* Tombol Ambil Tiket jika masih open dan tidak dimiliki teknisi lain */}
+          {isOpen && !isOwnedByOther && (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-900/40 to-indigo-900/40 border border-blue-700/50 text-center space-y-2">
               <div className="text-xs text-blue-200">
                 Tiket ini masih tersedia di pool siaran terbuka Telkom STO Payakumbuh.
@@ -562,15 +585,21 @@ export default function DetailTiketTelegram() {
               <button
                 type="button"
                 onClick={handleSendMaterialRequest}
-                disabled={requestSent}
-                className={`flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer ${
-                  requestSent
-                    ? 'bg-slate-800 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-950'
+                disabled={requestSent || isOwnedByOther || isClosed}
+                className={`flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition ${
+                  requestSent || isOwnedByOther || isClosed
+                    ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-950 cursor-pointer'
                 }`}
               >
                 {requestSent ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Send className="w-4 h-4" />}
-                <span>{requestSent ? 'Permohonan Terkirim ke Gudang & Telegram' : 'Ajukan Permohonan ke Gudang'}</span>
+                <span>
+                  {isOwnedByOther
+                    ? `Terkunci (${ownerTechName})`
+                    : requestSent
+                    ? 'Permohonan Terkirim ke Gudang & Telegram'
+                    : 'Ajukan Permohonan ke Gudang'}
+                </span>
               </button>
 
               <button
@@ -658,11 +687,15 @@ export default function DetailTiketTelegram() {
               <button
                 type="button"
                 onClick={handleCheckIn}
-                disabled={isLocating}
-                className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs transition shadow-lg shadow-blue-950 flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                disabled={isLocating || isOwnedByOther || isClosed}
+                className={`w-full py-2.5 px-4 rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-2 ${
+                  isOwnedByOther || isClosed
+                    ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-950 cursor-pointer active:scale-98'
+                }`}
               >
                 <MapPin className="w-4 h-4" />
-                <span>{isLocating ? 'Mendeteksi Koordinat GPS...' : '📍 Check-In Sekarang di Rumah Pelanggan'}</span>
+                <span>{isOwnedByOther ? `Terkunci (${ownerTechName})` : isLocating ? 'Mendeteksi Koordinat GPS...' : '📍 Check-In Sekarang di Rumah Pelanggan'}</span>
               </button>
             </div>
           )}
@@ -728,10 +761,15 @@ export default function DetailTiketTelegram() {
               <button
                 type="button"
                 onClick={() => setShowClosingModal(true)}
-                className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-rose-600 via-orange-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-extrabold text-xs transition shadow-xl shadow-rose-950 flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                disabled={isOwnedByOther}
+                className={`w-full py-3 px-5 rounded-2xl font-extrabold text-xs transition flex items-center justify-center gap-2 ${
+                  isOwnedByOther
+                    ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-rose-600 via-orange-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white shadow-xl shadow-rose-950 cursor-pointer active:scale-98'
+                }`}
               >
                 <FileText className="w-4 h-4" aria-hidden="true" />
-                <span>Selesaikan Pekerjaan &amp; Terbitkan BASTP</span>
+                <span>{isOwnedByOther ? `Terkunci — Milik ${ownerTechName}` : 'Selesaikan Pekerjaan & Terbitkan BASTP'}</span>
               </button>
             </div>
           )}

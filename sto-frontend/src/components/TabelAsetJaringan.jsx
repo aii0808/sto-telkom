@@ -13,7 +13,7 @@ import { useTheme } from '../context/ThemeContext';
 
 export default function TabelAsetJaringan({ onNavigateToWebGis, hideHeader = false }) {
   const { isDark } = useTheme();
-  const { odp, addOdp, updateOdp, deleteOdp, showToast } = useApp();
+  const { odp, addOdp, updateOdp, deleteOdp, showToast, showConfirm } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('all'); // 'all' | 'ODP' | 'Tiang FO' | 'ODC'
@@ -97,28 +97,57 @@ export default function TabelAsetJaringan({ onNavigateToWebGis, hideHeader = fal
     setShowAddModal(true);
   };
 
-  const handleSubmit = (e) => {
+  const [isSaving, setIsSaving] = useState(false);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSaving) return;
     if (!form.kode_odp.trim() || !form.nama_lokasi.trim()) {
       showToast('Kode aset dan nama lokasi wajib diisi!', 'warning');
       return;
     }
 
-    if (editingItem) {
-      updateOdp(editingItem.id, form);
-      showToast(`Data aset ${form.kode_odp} berhasil diperbarui!`, 'success');
-    } else {
-      addOdp(form);
-      showToast(`Aset baru ${form.kode_odp} berhasil ditambahkan ke WebGIS!`, 'success');
-    }
+    setIsSaving(true);
+    try {
+      const payload = {
+        ...form,
+        kode_odp: form.kode_odp.trim().toUpperCase(),
+        alamat: form.nama_lokasi.trim(),
+        nama_lokasi: form.nama_lokasi.trim(),
+        latitude: parseFloat(String(form.latitude).replace(',', '.')),
+        longitude: parseFloat(String(form.longitude).replace(',', '.')),
+        kapasitas_port: parseInt(form.kapasitas_port, 10) || 8,
+        port_terpakai: parseInt(form.port_terpakai, 10) || 0,
+        redaman_dbm: parseFloat(String(form.redaman_dbm).replace(',', '.')) || -18.5
+      };
 
-    setShowAddModal(false);
-    setEditingItem(null);
+      if (editingItem) {
+        await updateOdp(editingItem.id, payload);
+      } else {
+        await addOdp(payload);
+      }
+
+      setShowAddModal(false);
+      setEditingItem(null);
+    } catch {
+      // Error toast sudah ditampilkan oleh AppContext
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDelete = (item) => {
-    if (window.confirm(`Konfirmasi: Apakah Anda yakin ingin menghapus aset ${item.kode_odp} (${item.nama_lokasi})?`)) {
-      deleteOdp(item.id);
+  const handleDelete = async (item) => {
+    const confirmed = await showConfirm({
+      title: 'Hapus Aset Jaringan Permanen?',
+      message: `Apakah Anda yakin ingin menghapus aset "${item.kode_odp}" (${item.nama_lokasi || item.alamat || 'Payakumbuh'}) dari database Supabase?`,
+      confirmText: 'Ya, Hapus Permanen',
+      cancelText: 'Batal',
+      variant: 'danger'
+    });
+    if (confirmed) {
+      try {
+        await deleteOdp(item.id);
+      } catch {}
     }
   };
 
@@ -341,7 +370,7 @@ export default function TabelAsetJaringan({ onNavigateToWebGis, hideHeader = fal
                       </td>
 
                       <td className="px-4 py-3 text-center font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {item.latitude?.toFixed(4)}, {item.longitude?.toFixed(4)}
+                        {Number(item.latitude).toFixed(6)}, {Number(item.longitude).toFixed(6)}
                       </td>
 
                       <td className="px-4 py-3 text-center whitespace-nowrap">

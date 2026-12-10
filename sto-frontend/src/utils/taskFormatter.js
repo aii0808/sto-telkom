@@ -249,33 +249,69 @@ export const parseTaskDetails = (item) => {
 };
 
 /**
- * Format tanggal pembuatan tiket secara konsisten dan rapi
+ * Format objek Date atau string ISO menjadi timestamp WIB yang akurat (Asia/Jakarta).
  * Contoh hasil: "18 Nov 2026, 14:30 WIB"
  */
-export const formatWaktuBuat = (item) => {
-  const rawDate = item?.created_at || item?.waktu_request || item?.tanggal || item?.waktu_buat;
+const formatWibTimestamp = (rawDate) => {
+  if (!rawDate) return null;
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-
-  if (rawDate) {
-    try {
-      const d = new Date(rawDate);
-      if (!isNaN(d.getTime())) {
-        const day = d.getDate();
-        const month = months[d.getMonth()];
-        const year = d.getFullYear();
-        const hours = String(d.getHours()).padStart(2, '0');
-        const mins = String(d.getMinutes()).padStart(2, '0');
-        return `${day} ${month} ${year}, ${hours}:${mins} WIB`;
-      }
-      return String(rawDate);
-    } catch {
-      return String(rawDate);
+  try {
+    // Jika format lokal "YYYY-MM-DD HH:mm" tanpa zona waktu, parse secara langsung
+    const str = String(rawDate).trim();
+    const localMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+    if (localMatch) {
+      const year = Number(localMatch[1]);
+      const monthIdx = Number(localMatch[2]) - 1;
+      const day = Number(localMatch[3]);
+      return `${day} ${months[monthIdx] || 'Jan'} ${year}, ${localMatch[4]}:${localMatch[5]} WIB`;
     }
+
+    const d = new Date(str);
+    if (isNaN(d.getTime())) return str;
+
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(d);
+
+    const getPart = (type) => parts.find(p => p.type === type)?.value || '';
+    const day = Number(getPart('day'));
+    const monthIdx = Math.max(0, Math.min(11, Number(getPart('month')) - 1));
+    const year = getPart('year');
+    const hour = getPart('hour').padStart(2, '0');
+    const minute = getPart('minute').padStart(2, '0');
+    return `${day} ${months[monthIdx]} ${year}, ${hour}:${minute} WIB`;
+  } catch {
+    return String(rawDate);
+  }
+};
+
+/**
+ * Format tanggal pembuatan tiket secara akurat tanpa pernah memalsukan waktu saat ini (new Date()).
+ */
+export const formatWaktuBuat = (item) => {
+  let rawDate = item?.created_at || item?.waktu_buat || item?.waktu_request || item?.tanggal || null;
+
+  // Cek cache lokal timestamp pembuatan tiket bila kolom created_at belum ada di skema tabel lama
+  if (!rawDate && item?.id != null && typeof window !== 'undefined') {
+    try {
+      const tsMap = JSON.parse(localStorage.getItem('sto_tugas_created_at') || '{}');
+      if (tsMap && tsMap[String(item.id)]) {
+        rawDate = tsMap[String(item.id)];
+      }
+    } catch { /* ignore */ }
   }
 
-  // Fallback ke waktu hari ini jika null
-  const now = new Date();
-  return `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}, ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} WIB`;
+  if (rawDate) {
+    return formatWibTimestamp(rawDate) || 'Waktu tidak tercatat';
+  }
+
+  return 'Waktu tidak tercatat';
 };
 
 /**
@@ -283,19 +319,5 @@ export const formatWaktuBuat = (item) => {
  */
 export const formatDateId = (rawDate) => {
   if (!rawDate) return '-';
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-  try {
-    const d = new Date(rawDate);
-    if (!isNaN(d.getTime())) {
-      const day = d.getDate();
-      const month = months[d.getMonth()];
-      const year = d.getFullYear();
-      const hours = String(d.getHours()).padStart(2, '0');
-      const mins = String(d.getMinutes()).padStart(2, '0');
-      return `${day} ${month} ${year}, ${hours}:${mins} WIB`;
-    }
-    return String(rawDate);
-  } catch {
-    return String(rawDate);
-  }
+  return formatWibTimestamp(rawDate) || '-';
 };

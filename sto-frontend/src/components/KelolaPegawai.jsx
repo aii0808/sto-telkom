@@ -20,7 +20,7 @@ export default function KelolaPegawai({
   setShowAddModal: externalSetShowModal
 }) {
   const { isDark } = useTheme();
-  const { users, addUser, approveUser, rejectUser, showToast } = useApp();
+  const { users, addUser, approveUser, rejectUser, showToast, showConfirm } = useApp();
 
   const [internalShowModal, setInternalShowModal] = useState(false);
   const isAddModalOpen = externalShowModal !== undefined ? externalShowModal : internalShowModal;
@@ -259,7 +259,14 @@ export default function KelolaPegawai({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (window.confirm(`Yakin ingin menghapus akun pegawai ${u.nama_lengkap}?`)) {
+                          const ok = await showConfirm({
+                            title: 'Hapus Akun Pegawai?',
+                            message: `Akun pegawai "${u.nama_lengkap}" (${u.email}) akan dihapus permanen dari database STO.`,
+                            variant: 'danger',
+                            confirmText: 'Ya, Hapus Permanen',
+                            cancelText: 'Batal'
+                          });
+                          if (ok) {
                             try {
                               await rejectUser(u.id);
                             } catch {}

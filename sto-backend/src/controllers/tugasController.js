@@ -91,6 +91,33 @@ exports.createTugas = async (req, res) => {
   const parsedTeknisiId = resolvedTeknisiId;
   const parsedOdpId = odp_id ? parseInt(odp_id, 10) : null;
 
+  // Validasi Realtime Port ODP untuk Pasang Baru (PSB): cegah penggunaan ODP yang sudah penuh
+  const isPsb = /pasang\s*baru|\bpsb\b/i.test(String(jenis_kerja || ''));
+  if (isPsb && (parsedOdpId || odp_kode)) {
+    try {
+      let odpQuery = supabase.from('odp').select('id, kode_odp, kapasitas_port, port_terpakai, status');
+      if (parsedOdpId && !isNaN(parsedOdpId)) {
+        odpQuery = odpQuery.eq('id', parsedOdpId);
+      } else if (odp_kode) {
+        odpQuery = odpQuery.ilike('kode_odp', String(odp_kode).trim());
+      }
+      const { data: targetOdpRow } = await odpQuery.maybeSingle();
+      if (targetOdpRow) {
+        const cap = parseInt(targetOdpRow.kapasitas_port, 10) || 8;
+        const used = parseInt(targetOdpRow.port_terpakai, 10) || 0;
+        if (used >= cap || String(targetOdpRow.status || '').toLowerCase() === 'penuh') {
+          return errorResponse(
+            res,
+            409,
+            `ODP ${targetOdpRow.kode_odp} sudah PENUH (${used}/${cap} port terpakai). Tidak dapat menerbitkan tiket Pasang Baru (PSB) pada ODP penuh!`
+          );
+        }
+      }
+    } catch (odpCheckErr) {
+      console.warn('[createTugas] ODP port check notice:', odpCheckErr.message);
+    }
+  }
+
   // Format informasi tambahan pelanggan & catatan ke dalam kolom lokasi sesuai skema tabel tugas
   const extraInfo = [];
   if (pelanggan_nama) extraInfo.push(`Pelanggan: ${pelanggan_nama}`);
@@ -102,13 +129,15 @@ exports.createTugas = async (req, res) => {
     ? `${lokasi} (${extraInfo.join(' | ')})`
     : lokasi;
 
+  const createdIso = new Date().toISOString();
   const insertPayload = {
     pimpinan_id: parsedPimpinanId,
     teknisi_id: parsedTeknisiId, // null untuk tiket Open Pool
     jenis_kerja,
     lokasi: fullLokasi,
     status: status || 'menunggu',
-    broadcast_status: 'sent'
+    broadcast_status: 'sent',
+    created_at: createdIso
   };
 
   if (parsedOdpId && !isNaN(parsedOdpId)) {
@@ -120,6 +149,14 @@ exports.createTugas = async (req, res) => {
     .insert([insertPayload])
     .select()
     .single();
+
+  // Fallback jika kolom created_at belum ada pada skema lama
+  if (error && error.message && error.message.toLowerCase().includes('created_at')) {
+    delete insertPayload.created_at;
+    const retry = await supabase.from('tugas').insert([insertPayload]).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   // Fallback jika database eksternal lama masih memiliki constraint NOT NULL pada teknisi_id
   if (error && error.message && error.message.toLowerCase().includes('not-null')) {
@@ -139,6 +176,10 @@ exports.createTugas = async (req, res) => {
 
   if (error || !data) {
     return errorResponse(res, 500, 'Gagal menyimpan data tugas ke Supabase', error?.message);
+  }
+
+  if (!data.created_at) {
+    data.created_at = createdIso;
   }
 
   // FASE DUAL BROADCAST: Generate Magic Link Token di auth_tokens & Siarkan ke Telegram
@@ -640,7 +681,7 @@ exports.checkInTugas = async (req, res) => {
   });
 };
 
-// 11. FASE 5: Closing Pekerjaan & Pembaruan ODP WebGIS (Transaksi Database Berantai)
+// 11. FASE 5: Closing Pekerjaan, Retur Material Atomik & Pembaruan ODP WebGIS (Transaksi Database Berantai)
 exports.closeTugas = async (req, res) => {
   const { id } = req.params;
   const {
@@ -659,12 +700,31 @@ exports.closeTugas = async (req, res) => {
     pelanggan_nama,
     catatan_selesai,
     catatan_teknisi,
-    catatan
+    catatan,
+    reconciliation,
+    kelebihan_material,
+    retur_ke_gudang
   } = req.body;
 
   const parsedId = parseInt(id, 10);
   if (isNaN(parsedId) || parsedId <= 0) {
     return errorResponse(res, 400, 'ID tugas tidak valid');
+  }
+
+  // Ambil metadata asli tugas dari Supabase + Guard Idempotency (cegah double close / double return / double port increment)
+  const { data: existingTugas, error: findErr } = await supabase
+    .from('tugas')
+    .select('*')
+    .eq('id', parsedId)
+    .single();
+
+  if (findErr || !existingTugas) {
+    return errorResponse(res, 404, `Tiket tugas #${parsedId} tidak ditemukan di database`);
+  }
+
+  const prevStatus = String(existingTugas.status || '').toLowerCase().trim();
+  if (prevStatus === 'done' || prevStatus === 'closed' || prevStatus === 'selesai') {
+    return errorResponse(res, 409, `Tiket #${parsedId} sudah ditutup (Done) sebelumnya. Transaksi duplikat dicegah.`);
   }
 
   const hasValidRedaman =
@@ -673,20 +733,93 @@ exports.closeTugas = async (req, res) => {
     redaman_dbm !== '' &&
     !Number.isNaN(parseFloat(redaman_dbm));
   const redaman = hasValidRedaman ? Math.round(parseFloat(redaman_dbm) * 100) / 100 : null;
-  const sn = (sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim() : '-';
+  const sn = (sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim().toUpperCase() : (existingTugas.sn_ont || '-');
   const cleanPort = (port_odp !== undefined && port_odp !== null && String(port_odp).trim())
-    ? String(port_odp).trim()
+    ? String(port_odp).trim().padStart(2, '0')
     : null;
   const rawCatatan = catatan_selesai ?? catatan_teknisi ?? catatan ?? null;
   const cleanCatatan = (rawCatatan !== null && String(rawCatatan).trim()) ? String(rawCatatan).trim() : null;
-  const bastpNo = `BASTP/TA-PYK/2026/${String(parsedId).padStart(4, '0')}`;
+  const bastpNo = `BASTP/TA-PYK/${new Date().getFullYear()}/${String(parsedId).padStart(4, '0')}`;
 
-  // Ambil metadata asli tugas dari Supabase
-  let existingTugas = null;
-  try {
-    const { data: tData } = await supabase.from('tugas').select('*').eq('id', parsedId).single();
-    if (tData) existingTugas = tData;
-  } catch { /* ignore */ }
+  // Validasi ODP & Port bentrok untuk pekerjaan Pasang Baru (PSB) SEBELUM memutasi database
+  const isPsbJob = /pasang\s*baru|\bpsb\b/i.test(String(existingTugas.jenis_kerja || ''));
+  const targetOdpRef = odp_id || odp_kode || existingTugas.odp_id || null;
+  let resolvedOdpRow = null;
+
+  if (targetOdpRef) {
+    try {
+      let qOdp = supabase.from('odp').select('*');
+      const numOdp = parseInt(targetOdpRef, 10);
+      if (!isNaN(numOdp) && /^\d+$/.test(String(targetOdpRef).trim())) {
+        qOdp = qOdp.eq('id', numOdp);
+      } else {
+        qOdp = qOdp.ilike('kode_odp', String(targetOdpRef).trim());
+      }
+      const { data: oRow } = await qOdp.maybeSingle();
+      if (oRow) resolvedOdpRow = oRow;
+    } catch { /* ignore */ }
+  }
+
+  if (isPsbJob && resolvedOdpRow) {
+    const cap = parseInt(resolvedOdpRow.kapasitas_port, 10) || 8;
+    const used = parseInt(resolvedOdpRow.port_terpakai, 10) || 0;
+    if (used >= cap || String(resolvedOdpRow.status || '').toLowerCase() === 'penuh') {
+      return errorResponse(
+        res,
+        409,
+        `ODP ${resolvedOdpRow.kode_odp} sudah PENUH (${used}/${cap} port terpakai)! Tidak dapat melakukan closing Pasang Baru pada ODP penuh.`
+      );
+    }
+
+    if (cleanPort) {
+      const portNum = parseInt(cleanPort, 10);
+      if (!isNaN(portNum) && (portNum < 1 || portNum > cap)) {
+        return errorResponse(res, 400, `Nomor Port ODP (${cleanPort}) di luar kapasitas ${resolvedOdpRow.kode_odp} (Port 1 s/d ${cap}).`);
+      }
+
+      // Cek apakah nomor port yang sama sudah dipakai oleh pelanggan lain di ODP ini
+      const { data: conflictTasks } = await supabase
+        .from('tugas')
+        .select('id, port_odp, status')
+        .eq('odp_id', resolvedOdpRow.id)
+        .neq('id', parsedId);
+
+      const portOccupied = (conflictTasks || []).some(ct => {
+        const st = String(ct.status || '').toLowerCase();
+        const isDoneRow = st === 'done' || st === 'closed' || st === 'selesai';
+        const ctPort = ct.port_odp ? String(ct.port_odp).trim().padStart(2, '0') : '';
+        return isDoneRow && ctPort === cleanPort;
+      });
+
+      if (portOccupied) {
+        return errorResponse(
+          res,
+          409,
+          `Port ${cleanPort} pada ODP ${resolvedOdpRow.kode_odp} SUDAH TERPAKAI oleh pelanggan lain! Pilih nomor port yang masih kosong.`
+        );
+      }
+    }
+  }
+
+  // Validasi & Sanitasi Rekonsiliasi Material & Retur Gudang (Atomik)
+  const normalizedRec = Array.isArray(reconciliation)
+    ? reconciliation.map(item => {
+        const diambil = Math.max(0, parseInt(item.jumlah_diambil, 10) || 0);
+        const rawTerpakai = parseInt(item.jumlah_terpakai, 10);
+        const terpakai = Number.isNaN(rawTerpakai) ? diambil : Math.max(0, Math.min(diambil, rawTerpakai));
+        const sisa = Math.max(0, diambil - terpakai);
+        return {
+          barang_id: item.barang_id ? parseInt(item.barang_id, 10) : null,
+          nama_barang: String(item.nama_barang || 'Material').trim(),
+          satuan: String(item.satuan || 'pcs').trim(),
+          jumlah_diambil: diambil,
+          jumlah_terpakai: terpakai,
+          jumlah_sisa: sisa,
+          sn: item.sn || null,
+          status: sisa > 0 ? 'SEBAGIAN TERPASANG & RETUR' : 'TERPASANG DI PELANGGAN (CONSUMED)'
+        };
+      })
+    : [];
 
   // Upload masing-masing foto Base64 ke Supabase Storage bucket 'bukti-foto' secara paralel
   const ts = Date.now();
@@ -703,6 +836,72 @@ exports.closeTugas = async (req, res) => {
   const fotoBuktiFinal = urlRumah || urlSn || urlOpm || urlOntFallback || existingTugas?.foto_bukti || null;
   const waktuSelesaiIso = new Date().toISOString();
 
+  const normalizedKelebihan = kelebihan_material
+    ? {
+        ada: Boolean(kelebihan_material.ada),
+        rincian: String(kelebihan_material.rincian || '').trim(),
+        foto: urlSisa || kelebihan_material.foto || null,
+        retur_ke_gudang: Boolean(retur_ke_gudang)
+      }
+    : null;
+
+  // 1. Proses Retur Stok ke Gudang SECARA ATOMIK dengan rollback log jika ada kegagalan
+  const returnedBarangList = [];
+  const rollbackReturLog = [];
+  const shouldReturnStock = Boolean(retur_ke_gudang) && normalizedRec.some(r => r.jumlah_sisa > 0 && r.barang_id);
+
+  const rollbackRetur = async () => {
+    for (const entry of rollbackReturLog) {
+      try {
+        await supabase.from('barang').update({ stok: entry.prevStok }).eq('id', entry.barangId);
+      } catch (rbErr) {
+        console.error('[closeTugas Rollback] Gagal kembalikan stok retur:', entry.barangId, rbErr.message);
+      }
+    }
+  };
+
+  if (shouldReturnStock) {
+    // Agregasi jumlah retur per barang_id
+    const returByBarang = new Map();
+    normalizedRec.forEach(item => {
+      if (item.barang_id && item.jumlah_sisa > 0) {
+        returByBarang.set(item.barang_id, (returByBarang.get(item.barang_id) || 0) + item.jumlah_sisa);
+      }
+    });
+
+    for (const [bId, qtySisa] of returByBarang.entries()) {
+      const { data: bRow, error: errB } = await supabase
+        .from('barang')
+        .select('id, nama_barang, stok, satuan')
+        .eq('id', bId)
+        .single();
+
+      if (errB || !bRow) {
+        await rollbackRetur();
+        return errorResponse(res, 404, `Gagal retur atomik: Barang #${bId} tidak ditemukan di gudang`);
+      }
+
+      const prevStok = Number(bRow.stok) || 0;
+      const newStok = prevStok + qtySisa;
+
+      const { data: updB, error: errUpdB } = await supabase
+        .from('barang')
+        .update({ stok: newStok })
+        .eq('id', bId)
+        .eq('stok', prevStok)
+        .select('id, nama_barang, stok, satuan')
+        .single();
+
+      if (errUpdB || !updB) {
+        await rollbackRetur();
+        return errorResponse(res, 409, `Gagal retur atomik pada ${bRow.nama_barang}: stok gudang berubah bersamaan, silakan coba lagi`);
+      }
+
+      rollbackReturLog.push({ barangId: bId, prevStok, newStok });
+      returnedBarangList.push(updB);
+    }
+  }
+
   const updatePayload = {
     status: 'Done',
     foto_bukti: fotoBuktiFinal,
@@ -715,35 +914,68 @@ exports.closeTugas = async (req, res) => {
     port_odp: cleanPort || existingTugas?.port_odp || null,
     catatan_selesai: cleanCatatan || existingTugas?.catatan_selesai || null,
     waktu_selesai: waktuSelesaiIso,
+    ...(resolvedOdpRow?.id ? { odp_id: resolvedOdpRow.id } : {}),
+    ...(normalizedRec.length > 0 ? { reconciliation: normalizedRec } : {}),
+    ...(normalizedKelebihan ? { kelebihan_material: normalizedKelebihan } : {})
   };
 
-  // 1. Perbarui status tugas menjadi 'Done' beserta seluruh kolom dokumentasi & metadata BASTP
+  // 2. Perbarui status tugas menjadi 'Done' (schema-adaptive untuk kolom JSONB opsional)
   let updatedTugas = null;
   try {
-    const { data: updData, error: updErr } = await supabase
-      .from('tugas')
-      .update(updatePayload)
-      .eq('id', parsedId)
-      .select()
-      .single();
+    let payloadToTry = { ...updatePayload };
+    let updData = null;
+    let updErr = null;
 
-    if (updErr) {
-      console.warn('[closeTugas] Supabase update error:', updErr.message);
-      return errorResponse(res, 500, 'Gagal menyimpan dokumentasi closing BASTP ke Supabase', updErr.message);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const resUpd = await supabase
+        .from('tugas')
+        .update(payloadToTry)
+        .eq('id', parsedId)
+        .neq('status', 'Done')
+        .select()
+        .single();
+
+      updData = resUpd.data;
+      updErr = resUpd.error;
+      if (!updErr) break;
+
+      const msg = String(updErr.message || '').toLowerCase();
+      let stripped = false;
+      for (const optCol of ['reconciliation', 'kelebihan_material', 'odp_id']) {
+        if (msg.includes(optCol) && optCol in payloadToTry) {
+          delete payloadToTry[optCol];
+          stripped = true;
+          break;
+        }
+      }
+      if (!stripped) break;
+    }
+
+    if (updErr || !updData) {
+      await rollbackRetur();
+      console.warn('[closeTugas] Supabase update error:', updErr?.message);
+      return errorResponse(res, 500, 'Gagal menyimpan dokumentasi closing BASTP ke Supabase (stok retur dibatalkan atomik)', updErr?.message);
     }
     updatedTugas = updData;
   } catch (err) {
+    await rollbackRetur();
     console.warn('[closeTugas] Supabase update status notice:', err.message);
     return errorResponse(res, 500, 'Gagal memperbarui data tugas di Supabase', err.message);
   }
 
-  // 2. Eksekusi Pembaruan ODP WebGIS jika target ODP tersedia
-  const targetOdpId = odp_id || odp_kode || existingTugas?.odp_id || null;
-  const updatedOdp = targetOdpId
-    ? await odpController.incrementPortOdpInternal(targetOdpId)
-    : null;
+  // 3. Eksekusi Pembaruan ODP WebGIS jika pekerjaan PSB dan target ODP tersedia
+  let updatedOdp = null;
+  if (resolvedOdpRow && isPsbJob) {
+    try {
+      updatedOdp = await odpController.incrementPortOdpInternal(resolvedOdpRow.id, { rejectIfFull: false });
+    } catch (odpErr) {
+      console.warn('[closeTugas] ODP port increment notice:', odpErr.message);
+    }
+  } else if (resolvedOdpRow) {
+    updatedOdp = resolvedOdpRow;
+  }
 
-  // 3. Dispatch notifikasi ringkasan BASTP digital ke Grup Pimpinan di Telegram
+  // 4. Dispatch notifikasi ringkasan BASTP digital ke Grup Pimpinan di Telegram
   let tgResult = { success: false };
   try {
     const tgMsg = telegramService.templateClosingBastp({
@@ -772,7 +1004,7 @@ exports.closeTugas = async (req, res) => {
     console.error('[TelegramBot Error]:', tgErr.message);
   }
 
-  return successResponse(res, 200, 'Tiket berhasil di-close, status ONT Active, dan WebGIS ODP ter-update otomatis!', {
+  return successResponse(res, 200, 'Tiket berhasil di-close, retur material & stok gudang sinkron atomik, dan BASTP diterbitkan!', {
     tugas_id: parsedId,
     status: 'Done',
     sn_ont: sn,
@@ -786,10 +1018,17 @@ exports.closeTugas = async (req, res) => {
     foto_opm: updatePayload.foto_opm,
     foto_rumah: updatePayload.foto_rumah,
     foto_sisa: updatePayload.foto_sisa,
+    reconciliation: normalizedRec,
+    kelebihan_material: normalizedKelebihan,
+    returned_barang: returnedBarangList,
     tanda_tangan_pelanggan: Boolean(tanda_tangan_pelanggan),
     bastp_no: bastpNo,
     odp_updated: updatedOdp,
-    tugas: updatedTugas,
+    tugas: {
+      ...updatedTugas,
+      reconciliation: normalizedRec,
+      kelebihan_material: normalizedKelebihan
+    },
     telegram: tgResult
   });
 };

@@ -30,7 +30,8 @@ export default function KelolaTugas({ onOpenCreateModal, onOpenBastp, hideHeader
     users = [],
     updateTugas,
     deleteTugas,
-    showToast
+    showToast,
+    showConfirm
   } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -123,7 +124,14 @@ export default function KelolaTugas({ onOpenCreateModal, onOpenBastp, hideHeader
   };
 
   const handleDelete = async (id) => {
-    if (window.confirm(`Yakin ingin membatalkan & menghapus tiket #${id}?`)) {
+    const ok = await showConfirm({
+      title: `Hapus Tiket #${id}?`,
+      message: `Tiket #${id} beserta permohonan material terkait akan dibatalkan dan dihapus permanen dari database.`,
+      variant: 'danger',
+      confirmText: 'Ya, Hapus Tiket',
+      cancelText: 'Batal'
+    });
+    if (ok) {
       try {
         await deleteTugas(id);
       } catch {

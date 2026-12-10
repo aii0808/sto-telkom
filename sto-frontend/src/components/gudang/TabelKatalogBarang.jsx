@@ -18,7 +18,8 @@ export default function TabelKatalogBarang({ onNavigateToInputBarang }) {
     barang = [],
     updateBarang,
     deleteBarang,
-    showToast
+    showToast,
+    showConfirm
   } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -124,10 +125,16 @@ export default function TabelKatalogBarang({ onNavigateToInputBarang }) {
   }, [barang, searchQuery, categoryFilter, resolveKategori]);
 
   const handleDeleteBarang = async (item) => {
-    if (window.confirm(`Hapus ${item.nama_barang} dari katalog master gudang?`)) {
+    const ok = await showConfirm({
+      title: 'Hapus Material Gudang?',
+      message: `Material "${item.nama_barang}" (Stok: ${item.stok} ${item.satuan || 'pcs'}) akan dihapus permanen dari katalog master gudang & audit SN terkait.`,
+      variant: 'danger',
+      confirmText: 'Ya, Hapus Permanen',
+      cancelText: 'Batal'
+    });
+    if (ok) {
       if (deleteBarang) {
         await deleteBarang(item.id);
-        showToast(`Material ${item.nama_barang} berhasil dihapus.`, 'info');
       }
     }
   };

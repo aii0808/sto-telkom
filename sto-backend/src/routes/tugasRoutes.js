@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const upload = require('../config/multerConfig');
+const { verifyAuth, requireRole } = require('../middleware/authMiddleware');
 const {
   getAllTugas,
   createTugas,
@@ -16,19 +17,19 @@ const {
 } = require('../controllers/tugasController');
 
 // Endpoint Manajemen Tiket Tugas STO
-router.get('/', getAllTugas);
-router.post('/', createTugas);
-router.get('/open', getOpenTugas);
-router.get('/aktif', getTugasAktif);
-router.get('/teknisi/:id', getTugasByTeknisi);
-router.put('/:id', updateTugas);
-router.delete('/:id', deleteTugas);
-router.patch('/:id/claim', claimTugas);
-router.post('/:id/claim', claimTugas);
-router.patch('/:id/checkin', checkInTugas);
-router.post('/:id/checkin', checkInTugas);
-router.put('/:id/close', closeTugas);
-router.post('/:id/close', closeTugas);
-router.patch('/:id/selesai', upload.single('foto'), selesaikanTugas);
+router.get('/', verifyAuth, getAllTugas);
+router.post('/', verifyAuth, requireRole('pimpinan'), createTugas);
+router.get('/open', verifyAuth, getOpenTugas);
+router.get('/aktif', verifyAuth, getTugasAktif);
+router.get('/teknisi/:id', verifyAuth, getTugasByTeknisi);
+router.put('/:id', verifyAuth, requireRole('pimpinan'), updateTugas);
+router.delete('/:id', verifyAuth, requireRole('pimpinan'), deleteTugas);
+router.patch('/:id/claim', verifyAuth, requireRole('teknisi', 'pimpinan'), claimTugas);
+router.post('/:id/claim', verifyAuth, requireRole('teknisi', 'pimpinan'), claimTugas);
+router.patch('/:id/checkin', verifyAuth, requireRole('teknisi', 'pimpinan'), checkInTugas);
+router.post('/:id/checkin', verifyAuth, requireRole('teknisi', 'pimpinan'), checkInTugas);
+router.put('/:id/close', verifyAuth, requireRole('teknisi', 'pimpinan'), closeTugas);
+router.post('/:id/close', verifyAuth, requireRole('teknisi', 'pimpinan'), closeTugas);
+router.patch('/:id/selesai', verifyAuth, requireRole('teknisi', 'pimpinan'), upload.single('foto'), selesaikanTugas);
 
 module.exports = router;

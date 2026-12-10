@@ -22,6 +22,19 @@ CREATE TABLE IF NOT EXISTS tugas (
     lokasi TEXT NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'menunggu',
     foto_bukti TEXT,
+    odp_id BIGINT,
+    foto_sn TEXT,
+    foto_opm TEXT,
+    foto_rumah TEXT,
+    foto_sisa TEXT,
+    sn_ont VARCHAR(100),
+    redaman_dbm DECIMAL(6, 2),
+    port_odp VARCHAR(20),
+    catatan_selesai TEXT,
+    waktu_selesai TIMESTAMP WITH TIME ZONE,
+    reconciliation JSONB,
+    kelebihan_material JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
 
     CONSTRAINT fk_tugas_pimpinan
         FOREIGN KEY (pimpinan_id)

@@ -332,38 +332,64 @@ async function handleTelegramCallbackQuery(cq) {
   if (isNaN(tugasId) || tugasId <= 0) return;
 
   try {
-    // 0. Ambil detail tiket & titik ODP
-    let taskData = null;
-    try {
-      const { data: tData } = await supabase
-        .from('tugas')
-        .select('*, odp(*)')
-        .eq('id', tugasId)
-        .single();
-      if (tData) taskData = tData;
-    } catch (errTask) {
-      console.warn('[handleTelegramCallbackQuery] Task lookup notice:', errTask.message);
+    const answerAlert = async (alertText) => {
+      try {
+        await fetch(`${apiBase}/answerCallbackQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            callback_query_id: cq.id,
+            text: alertText,
+            show_alert: true
+          })
+        });
+      } catch { /* ignore */ }
+    };
+
+    const isOpenPoolVal = (val) => {
+      if (val === null || val === undefined || val === '') return true;
+      const num = Number(val);
+      return Number.isNaN(num) || num === 0 || num === 99;
+    };
+
+    // 0. Ambil detail tiket & titik ODP saat ini dari database
+    const { data: taskData, error: errTask } = await supabase
+      .from('tugas')
+      .select('*, odp(*)')
+      .eq('id', tugasId)
+      .single();
+
+    if (errTask || !taskData) {
+      await answerAlert(`❌ Tiket #${tugasId} tidak ditemukan atau telah dihapus oleh Pimpinan STO.`);
+      return;
     }
 
-    // 1. Identifikasi teknisi di tabel users
+    const currentStatus = String(taskData.status || '').toLowerCase().trim();
+    if (currentStatus === 'done' || currentStatus === 'closed' || currentStatus === 'selesai') {
+      await answerAlert(`ℹ️ Tiket #${tugasId} sudah selesai dikerjakan (Done) dan tidak dapat diklaim lagi.`);
+      return;
+    }
+
+    // 1. Identifikasi teknisi secara ketat di tabel users (JANGAN menimpa atau membajak akun teknisi lain)
     let techUser = null;
     try {
       const { data: usersData } = await supabase
         .from('users')
-        .select('*')
+        .select('id, nama_lengkap, email, role, telegram_chat_id, username_telegram')
         .eq('role', 'teknisi');
 
       if (usersData && usersData.length > 0) {
         techUser = usersData.find(u =>
           (u.telegram_chat_id && String(u.telegram_chat_id) === senderChatId) ||
-          (u.username_telegram && u.username_telegram.toLowerCase() === senderUsername.toLowerCase())
-        ) || usersData[0];
+          (senderUsername && u.username_telegram && u.username_telegram.toLowerCase() === senderUsername.toLowerCase()) ||
+          (senderName && u.nama_lengkap && u.nama_lengkap.toLowerCase().trim() === senderName.toLowerCase().trim())
+        ) || null;
 
-        // Jika user belum memiliki telegram_chat_id, simpan otomatis
-        if (techUser && (!techUser.telegram_chat_id || !techUser.username_telegram)) {
+        // Simpan telegram_chat_id hanya jika cocok dengan profil teknisi dan belum terisi
+        if (techUser && (!techUser.telegram_chat_id || (senderUsername && !techUser.username_telegram))) {
           await supabase.from('users').update({
             telegram_chat_id: senderChatId,
-            username_telegram: senderUsername || null
+            username_telegram: senderUsername || techUser.username_telegram || null
           }).eq('id', techUser.id);
         }
       }
@@ -371,10 +397,67 @@ async function handleTelegramCallbackQuery(cq) {
       console.warn('[handleTelegramCallbackQuery] Lookup user notice:', err.message);
     }
 
-    const assignedUserId = techUser?.id || 2;
-    const assignedUserName = techUser?.nama_lengkap || senderName;
+    if (!techUser) {
+      await answerAlert(
+        `⚠️ Akun Telegram Anda (${senderUsername ? '@' + senderUsername : senderName}) belum tertaut dengan akun Teknisi STO. Silakan klaim tiket melalui Portal Web menggunakan akun Anda.`
+      );
+      return;
+    }
 
-    // 2. Buat token magic link di tabel auth_tokens
+    const assignedUserId = techUser.id;
+    const assignedUserName = techUser.nama_lengkap || senderName;
+
+    // 2. ANTI-HIJACKING GUARD: Cegah pembajakan tiket yang sudah Progress / diambil teknisi lain!
+    const isProgressStatus = ['progress', 'in-progress', 'in_progress', 'pengerjaan', 'assigned'].includes(currentStatus);
+    const hasOwner = !isOpenPoolVal(taskData.teknisi_id);
+
+    if (hasOwner && Number(taskData.teknisi_id) === Number(assignedUserId)) {
+      await answerAlert(`ℹ️ Tiket #${tugasId} sudah menjadi milik Anda sebelumnya. Silakan lanjutkan di Portal Web.`);
+      return;
+    }
+
+    if (hasOwner || isProgressStatus) {
+      let ownerName = 'teknisi lain';
+      if (hasOwner) {
+        try {
+          const { data: ownerRow } = await supabase
+            .from('users')
+            .select('nama_lengkap')
+            .eq('id', taskData.teknisi_id)
+            .maybeSingle();
+          if (ownerRow?.nama_lengkap) ownerName = ownerRow.nama_lengkap;
+        } catch { /* ignore */ }
+      }
+      await answerAlert(`🔒 Ditolak! Tiket #${tugasId} sudah berstatus Progress dan sedang dikerjakan oleh ${ownerName}.`);
+      return;
+    }
+
+    // 3. Atomic Compare-And-Swap (CAS): Update HANYA jika tiket masih Open Pool & belum berubah
+    let claimQuery = supabase
+      .from('tugas')
+      .update({
+        teknisi_id: assignedUserId,
+        status: 'Progress'
+      })
+      .eq('id', tugasId);
+
+    if (taskData.teknisi_id === null || taskData.teknisi_id === undefined) {
+      claimQuery = claimQuery.is('teknisi_id', null);
+    } else {
+      claimQuery = claimQuery.eq('teknisi_id', taskData.teknisi_id);
+    }
+
+    if (taskData.status !== null && taskData.status !== undefined) {
+      claimQuery = claimQuery.eq('status', taskData.status);
+    }
+
+    const { data: claimedTask, error: errClaim } = await claimQuery.select().single();
+    if (errClaim || !claimedTask) {
+      await answerAlert(`🔒 Gagal klaim! Tiket #${tugasId} baru saja diambil oleh teknisi lain.`);
+      return;
+    }
+
+    // 4. Buat token magic link di tabel auth_tokens setelah CAS berhasil
     const token = crypto.randomBytes(24).toString('hex');
     const expiredAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
@@ -386,26 +469,33 @@ async function handleTelegramCallbackQuery(cq) {
       is_used: false
     }]);
 
-    // 3. Update status tugas menjadi Progress / diambil teknisi
-    await supabase.from('tugas').update({
-      teknisi_id: assignedUserId,
-      status: 'Progress'
-    }).eq('id', tugasId);
-
-    // 4. Jawab callback query Telegram dengan alert modal resmi
-    await fetch(`${apiBase}/answerCallbackQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        callback_query_id: cq.id,
-        text: `✅ Tiket #${tugasId} berhasil Anda klaim! Segera menuju Gudang STO Payakumbuh untuk serah terima material.`,
-        show_alert: true
-      })
-    });
-
-    // 5. Kirim pengumuman update dispatch ke Grup Telegram & instruksikan teknisi ke Portal
+    // 5. Kunci tombol inline pada pesan broadcast asli agar tidak bisa diklik ulang oleh teknisi lain
     const baseUrl = getAppFrontendUrl();
     const magicLink = baseUrl;
+    if (cq.message?.chat?.id && cq.message?.message_id) {
+      try {
+        await fetch(`${apiBase}/editMessageReplyMarkup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: `🔒 DIKLAIM: ${assignedUserName}`, url: magicLink }
+                ]
+              ]
+            }
+          })
+        });
+      } catch { /* abaikan bila pesan terlalu lama */ }
+    }
+
+    // 6. Jawab callback query Telegram dengan alert modal resmi
+    await answerAlert(`✅ Tiket #${tugasId} berhasil Anda klaim! Segera menuju Gudang STO Payakumbuh untuk serah terima material.`);
+
+    // 7. Kirim pengumuman update dispatch ke Grup Telegram & instruksikan teknisi ke Portal
 
     const odpKode = taskData?.odp?.kode_odp || taskData?.odp_kode || 'Titik ODP Belum Ditentukan';
     const groupBroadcastText = templateKlaimTiket({

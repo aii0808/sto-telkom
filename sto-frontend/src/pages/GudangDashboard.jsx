@@ -297,132 +297,110 @@ export default function GudangDashboard() {
     };
   }, [barang]);
 
-  // Data Audit Lifecycle ONT (Di Gudang -> Dibawa Teknisi -> Terpasang / Active)
+  // Data Audit Lifecycle ONT 100% Real (Di Gudang -> Dibawa Teknisi -> Terpasang / Active)
   const ontInventoryList = React.useMemo(() => {
     const list = [];
+    const gudangStaff = users.find(u => String(u.role || '').toLowerCase() === 'gudang');
+    const gudangLabel = gudangStaff?.nama_lengkap ? `Petugas Gudang (${gudangStaff.nama_lengkap})` : 'Petugas Gudang STO';
 
-    // 1. ONT yang terpasang di tiket selesai (Status: Terpasang di Pelanggan)
+    // 1. ONT real yang tercatat pada tiket (Terpasang / Dibawa Teknisi)
     tugas.forEach(t => {
-      if (t.sn_ont || t.bastp?.sn_ont || t.status === 'Done') {
-        const cust = parseTaskDetails(t);
-        const cleanTelp = cust.telp || (t.pelanggan_telp && !t.pelanggan_telp.includes('xxxx') ? t.pelanggan_telp : '0812-7711-2233');
+      const realSn = String(t.sn_ont || t.bastp?.sn_ont || t.assigned_sn_ont || '').trim();
+      if (!realSn || realSn === '-') return;
+      const cust = parseTaskDetails(t);
+      const cleanTelp = cust.telp || (t.pelanggan_telp && !t.pelanggan_telp.includes('xxxx') ? t.pelanggan_telp : '-');
+      const isDone = String(t.status || '').toLowerCase() === 'done' || String(t.status || '').toLowerCase() === 'selesai';
+
+      list.push({
+        id: `ONT-INST-${t.id}`,
+        sn: realSn,
+        model: t.assigned_model_ont || 'Modem ONT Gudang STO',
+        status: isDone ? 'Terpasang' : 'Dibawa Teknisi',
+        pelanggan_nama: cust.name || t.pelanggan_nama || `Pelanggan #${t.id}`,
+        pelanggan_telp: cleanTelp,
+        lokasi: cust.address || t.lokasi || '-',
+        odp_id: t.odp_id || t.odp_kode || '-',
+        odpFormatted: formatOdpAudit(t.odp_id || t.odp_kode, odpList),
+        redaman_dbm: (t.redaman_dbm !== null && t.redaman_dbm !== undefined && String(t.redaman_dbm).trim() !== '') ? `${t.redaman_dbm} dBm` : '-',
+        bastp_no: isDone ? (t.bastp_no || `BASTP/TA-PYK/2026/${String(t.id).padStart(4, '0')}`) : 'Menunggu Closing',
+        teknisi: users.find(u => Number(u.id) === Number(t.teknisi_id))?.nama_lengkap || 'Teknisi Lapangan',
+        waktu: t.waktu_selesai || t.closed_at || (isDone ? 'Terpasang' : 'Dibawa Teknisi')
+      });
+    });
+
+    // 2. ONT real dari alokasi rilis gudang yang sedang dibawa teknisi
+    releasedRequests.forEach(rel => {
+      const allocMap = rel.sn_allocations && typeof rel.sn_allocations === 'object' ? rel.sn_allocations : {};
+      const entries = Object.entries(allocMap);
+      entries.forEach(([tid, allocVal]) => {
+        const snVal = String((typeof allocVal === 'object' ? allocVal?.sn : allocVal) || '').trim();
+        if (!snVal || snVal === '-') return;
+        const matchedTask = tugas.find(t => Number(t.id) === Number(tid)) || rel.parentTask;
+        const isDone = String(matchedTask?.status || '').toLowerCase() === 'done';
+        if (isDone) return;
+        if (list.some(o => o.sn === snVal)) return;
+
+        const cust = parseTaskDetails(matchedTask);
+        const cleanTelp = cust.telp || (matchedTask?.pelanggan_telp && !matchedTask.pelanggan_telp.includes('xxxx') ? matchedTask.pelanggan_telp : '-');
 
         list.push({
-          id: `ONT-INST-${t.id}`,
-          sn: t.sn_ont || t.bastp?.sn_ont || `ZTEGC8B901${String(t.id).padStart(2, '0')}`,
-          model: 'Modem ONT ZTE F670L Dual Band',
-          status: t.status === 'Done' ? 'Terpasang' : 'Dibawa Teknisi',
-          pelanggan_nama: cust.name || 'Pelanggan STO',
+          id: `ONT-TRANS-${rel.id}-${tid}`,
+          sn: snVal,
+          model: (typeof allocVal === 'object' ? allocVal?.model : null) || 'Modem ONT Gudang STO',
+          status: 'Dibawa Teknisi',
+          pelanggan_nama: cust.name || matchedTask?.pelanggan_nama || `Pelanggan #${tid}`,
           pelanggan_telp: cleanTelp,
-          lokasi: cust.address || 'Payakumbuh',
-          odp_id: t.odp_id || t.odp_kode || 'ODP-PYK-FA/001',
-          odpFormatted: formatOdpAudit(t.odp_id || t.odp_kode, odpList),
-          redaman_dbm: t.redaman_dbm ? `${t.redaman_dbm} dBm` : '-18.50 dBm',
-          bastp_no: t.bastp_no || `BASTP/TA-PYK/2026/${String(t.id).padStart(4, '0')}`,
-          teknisi: users.find(u => Number(u.id) === Number(t.teknisi_id))?.nama_lengkap || 'Teknisi Lapangan',
-          waktu: t.closed_at || t.waktu_selesai || 'Aktif Terpasang'
+          lokasi: cust.address || matchedTask?.lokasi || '-',
+          odp_id: matchedTask?.odp_kode || matchedTask?.odp_id || '-',
+          odpFormatted: formatOdpAudit(matchedTask?.odp_kode || matchedTask?.odp_id, odpList),
+          redaman_dbm: 'Belum Diukur (Dibawa Teknisi)',
+          bastp_no: 'Menunggu Closing',
+          teknisi: rel.tech?.nama_lengkap || 'Teknisi STO',
+          waktu: rel.waktu_rilis || 'Dibawa Teknisi'
         });
-      }
+      });
     });
 
-    // 2. ONT yang sedang di perjalanan bersama teknisi (Dibawa Teknisi)
-    releasedRequests.forEach(rel => {
-      const isDone = rel.parentTask?.status === 'Done';
-      if (!isDone) {
-        const alreadyIn = list.some(o => o.sn === (rel.parentTask?.sn_ont || `ZTEGC8B901${String(rel.parentTask?.id || 1).padStart(2, '0')}`));
-        if (!alreadyIn) {
-          const cust = parseTaskDetails(rel.parentTask);
-          const cleanTelp = cust.telp || (rel.parentTask?.pelanggan_telp && !rel.parentTask.pelanggan_telp.includes('xxxx') ? rel.parentTask.pelanggan_telp : '0813-8822-4455');
-
-          list.push({
-            id: `ONT-TRANS-${rel.id}`,
-            sn: rel.parentTask?.sn_ont || `ZTEGC8B901${String(rel.parentTask?.id || 1).padStart(2, '0')}`,
-            model: 'Modem ONT ZTE F670L Dual Band',
-            status: 'Dibawa Teknisi',
-            pelanggan_nama: cust.name || 'Pelanggan STO',
-            pelanggan_telp: cleanTelp,
-            lokasi: cust.address || 'Koto Nan IV',
-            odp_id: rel.parentTask?.odp_kode || rel.parentTask?.odp_id || 'ODP-PYK-FA/001',
-            odpFormatted: formatOdpAudit(rel.parentTask?.odp_kode || rel.parentTask?.odp_id, odpList),
-            redaman_dbm: 'Belum Diukur (Dibawa Teknisi)',
-            bastp_no: 'Menunggu Closing',
-            teknisi: rel.tech?.nama_lengkap || 'Teknisi STO',
-            waktu: rel.waktu_rilis || 'Dibawa Teknisi'
-          });
-        }
-      }
-    });
-
-    // 3. ONT yang masih ready stock di rak gudang (Status: Di Gudang)
-    // HANYA jika barang ONT/Modem ada di master barang gudang dan memiliki stok > 0
-    const activeOntItems = barang.filter(b => {
-      const name = (b.nama_barang || '').toLowerCase();
-      return (name.includes('ont') || name.includes('modem')) && Number(b.stok) > 0;
-    });
-
-    activeOntItems.forEach((ontItem, itemIdx) => {
-      const stockGudangCount = Number(ontItem.stok);
-      const limit = Math.min(stockGudangCount, 4);
-      for (let i = 1; i <= limit; i++) {
-        const itemSn = `ZTEGC8B902${String(i + (itemIdx * 4)).padStart(2, '0')}`;
-        if (!list.some(existing => existing.sn === itemSn)) {
-          list.push({
-            id: `ONT-WH-${ontItem.id}-${i}`,
-            sn: itemSn,
-            model: ontItem.nama_barang || 'Modem ONT ZTE F670L Dual Band',
-            status: 'Di Gudang',
-            pelanggan_nama: '-',
-            pelanggan_telp: '-',
-            lokasi: 'Rak Logistik Sentral STO',
-            odp_id: '-',
-            odpFormatted: '-',
-            redaman_dbm: '-',
-            bastp_no: '-',
-            teknisi: 'Petugas Gudang (Siti Rahmawati)',
-            waktu: 'Ready di Rak'
-          });
-        }
-      }
-    });
-
-    // 4. Nomor seri yang baru didaftarkan melalui InputBarangGudang / state realtime ontSerials
+    // 3. Nomor seri real yang terdaftar di Gudang (InputBarangGudang / state realtime ontSerials)
     try {
       const serialSource = (Array.isArray(ontSerials) && ontSerials.length > 0)
         ? ontSerials
         : JSON.parse(localStorage.getItem('sto_ont_serials') || '[]');
 
       serialSource.forEach(s => {
-        // Validasi: pastikan model barang masih aktif ada di gudang dengan stok > 0.
+        if (!s || !s.sn) return;
+        // Jika masih Di Gudang, pastikan model barang masih aktif ada di gudang dengan stok > 0.
         // Jika di gudang barang dihapus, serial otomatis HILANG seketika dari tabel audit!
+        const isInWarehouse = !s.status || s.status === 'Di Gudang' || s.status === 'Tersedia';
         const matchingBarang = barang.find(b => {
           const bName = String(b.nama_barang || '').toLowerCase().trim();
           const sModel = String(s.model || '').toLowerCase().trim();
           return bName === sModel || sModel.includes(bName) || bName.includes(sModel);
         });
-        if (!matchingBarang || Number(matchingBarang.stok) <= 0) return;
+        if (isInWarehouse && (!matchingBarang || Number(matchingBarang.stok) <= 0)) return;
 
         if (!list.some(item => item.sn === s.sn)) {
           list.push({
             id: `ONT-SOP-${s.id || s.sn}`,
             sn: s.sn,
-            model: s.model || matchingBarang.nama_barang || 'Modem ONT ZTE F670L Dual Band',
-            status: (s.status === 'Di Perjalanan' || s.status === 'Dibawa Teknisi') ? 'Dibawa Teknisi' : (s.status || 'Di Gudang'),
+            model: s.model || matchingBarang?.nama_barang || 'Modem ONT Gudang STO',
+            status: (s.status === 'Di Perjalanan' || s.status === 'Dibawa Teknisi') ? 'Dibawa Teknisi' : (s.status === 'Tersedia' ? 'Di Gudang' : (s.status || 'Di Gudang')),
             pelanggan_nama: s.pelanggan || '-',
             pelanggan_telp: '-',
             lokasi: s.lokasi || 'Rak Logistik Sentral STO',
             odp_id: s.odp_id || '-',
             odpFormatted: formatOdpAudit(s.odp_id, odpList),
-            redaman_dbm: '-',
+            redaman_dbm: s.redaman_dbm ? `${s.redaman_dbm} dBm` : '-',
             bastp_no: s.bastp_no || '-',
-            teknisi: s.teknisi || 'Petugas Gudang (Siti Rahmawati)',
-            waktu: s.waktu || 'Ready di Rak'
+            teknisi: s.teknisi || gudangLabel,
+            waktu: s.waktu || s.waktu_pasang || 'Ready di Rak'
           });
         }
       });
     } catch { /* ignore */ }
 
     return list;
-  }, [tugas, releasedRequests, users, barang, ontSerials, pelanggan, odpList]);
+  }, [tugas, releasedRequests, users, barang, ontSerials, odpList]);
 
   // Filtered ONT List untuk pencarian & status tab
   const filteredOntList = React.useMemo(() => {

@@ -18,7 +18,7 @@
  * ============================================================================
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Camera,
   Upload,
@@ -67,22 +67,140 @@ const isDefaultClosingNote = (noteText) =>
 
 export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   const { isDark } = useTheme();
-  const { tugas, permohonan, detailPermohonan, barang, odp = [], finishTugas, showToast } = useApp();
+  const { tugas, permohonan, detailPermohonan, barang, odp = [], ontSerials = [], finishTugas, showToast } = useApp();
 
   // Cari data tugas target berdasarkan ID
   const task = tugas.find((t) => Number(t.id) === Number(tugasId));
+  const isPsbJob = /pasang\s*baru|\bpsb\b/i.test(String(task?.jenis_kerja || ''));
 
-  // 1. STATE FORM DATA TEKNIS & PERANGKAT (STANDAR INDIHOME)
-  const [odpId, setOdpId] = useState(task?.odp_id || 'ODP-PYK-FA/014');
+  // Resolve SN ONT otomatis dari alokasi gudang (task.assigned_sn_ont -> task.sn_ont -> permohonan.sn_allocations -> ontSerials)
+  const warehouseAllocatedSn = useMemo(() => {
+    const directSn = String(task?.assigned_sn_ont || task?.sn_ont || '').trim();
+    if (directSn && directSn !== '-') return directSn.toUpperCase();
+
+    const linkedPerm = (permohonan || []).find(p =>
+      p.status === 'Released' &&
+      ((Array.isArray(p.tugas_ids) && p.tugas_ids.map(Number).includes(Number(tugasId))) || Number(p.tugas_id) === Number(tugasId))
+    );
+    if (linkedPerm?.sn_allocations) {
+      const alloc = linkedPerm.sn_allocations[tugasId] || linkedPerm.sn_allocations[String(tugasId)];
+      const allocSn = (typeof alloc === 'object' ? alloc?.sn : alloc) || '';
+      if (allocSn && String(allocSn).trim() !== '-') return String(allocSn).trim().toUpperCase();
+    }
+
+    const matchedSerial = (ontSerials || []).find(s => Number(s.tugas_id) === Number(tugasId) && s.sn);
+    if (matchedSerial?.sn) return String(matchedSerial.sn).trim().toUpperCase();
+
+    return '';
+  }, [task, permohonan, ontSerials, tugasId]);
+
+  // Daftar SN ONT riil dari gudang (tersedia/dibawa teknisi, belum terpasang di pelanggan lain)
+  const warehouseSerialOptions = useMemo(() => {
+    const installedSns = new Set(
+      (tugas || [])
+        .filter(t => Number(t.id) !== Number(tugasId) && ['done', 'closed', 'selesai'].includes(String(t.status || '').toLowerCase()))
+        .map(t => String(t.sn_ont || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const list = [];
+    const seen = new Set();
+    if (warehouseAllocatedSn) {
+      seen.add(warehouseAllocatedSn);
+      list.push({ sn: warehouseAllocatedSn, model: task?.assigned_model_ont || 'Alokasi Gudang', isAllocated: true });
+    }
+    (ontSerials || []).forEach(s => {
+      const snUpper = String(s?.sn || '').trim().toUpperCase();
+      if (!snUpper || seen.has(snUpper) || installedSns.has(snUpper)) return;
+      const st = String(s?.status || '').toLowerCase();
+      if (st === 'terpasang') return;
+      seen.add(snUpper);
+      list.push({ sn: snUpper, model: s.model || 'Modem ONT Gudang', isAllocated: Number(s.tugas_id) === Number(tugasId) });
+    });
+    return list;
+  }, [ontSerials, tugas, tugasId, warehouseAllocatedSn, task]);
+
+  // 1. STATE FORM DATA TEKNIS & PERANGKAT (STANDAR INDIHOME — ZERO DUMMY FALLBACK)
+  const initialOdpObj = useMemo(() => {
+    if (!odp || odp.length === 0) return null;
+    const byTask = odp.find(
+      o =>
+        (task?.odp_id != null && Number(o.id) === Number(task.odp_id)) ||
+        (task?.odp_kode && String(o.kode_odp || '').toUpperCase() === String(task.odp_kode).toUpperCase())
+    );
+    if (byTask) return byTask;
+    return odp.find(o => (Number(o.port_terpakai) || 0) < (Number(o.kapasitas_port) || 8) && o.status !== 'Penuh') || odp[0];
+  }, [odp, task]);
+
+  const [odpId, setOdpId] = useState(() => (initialOdpObj?.id ? String(initialOdpObj.id) : (task?.odp_id ? String(task.odp_id) : '')));
+
+  useEffect(() => {
+    if (!odpId && initialOdpObj?.id) {
+      setOdpId(String(initialOdpObj.id));
+    }
+  }, [odpId, initialOdpObj]);
+
   const matchedOdp = odp.find(
     (o) =>
-      Number(o.id) === Number(odpId) ||
+      String(o.id) === String(odpId) ||
       String(o.kode_odp || '').toUpperCase().trim() === String(odpId || '').toUpperCase().trim()
   );
   const displayOdpKode = matchedOdp?.kode_odp || task?.odp_kode || odpId || '-';
-  const [portOdp, setPortOdp] = useState(task?.port_odp || '03');
+  const odpCapacity = Number(matchedOdp?.kapasitas_port) || 8;
+  const odpUsedCount = Number(matchedOdp?.port_terpakai) || 0;
+  const isSelectedOdpFull = Boolean(matchedOdp) && (odpUsedCount >= odpCapacity || String(matchedOdp.status || '').toLowerCase() === 'penuh');
+
+  // Hitung nomor Port yang SUDAH TERPAKAI secara realtime di ODP terpilih
+  const occupiedPortsSet = useMemo(() => {
+    const set = new Set();
+    if (!matchedOdp) return set;
+    (tugas || []).forEach(t => {
+      if (Number(t.id) === Number(tugasId)) return;
+      const st = String(t.status || '').toLowerCase().trim();
+      if (st !== 'done' && st !== 'closed' && st !== 'selesai') return;
+      const sameOdp =
+        (t.odp_id != null && String(t.odp_id) === String(matchedOdp.id)) ||
+        (t.odp_kode && String(t.odp_kode).toUpperCase() === String(matchedOdp.kode_odp || '').toUpperCase());
+      if (sameOdp && t.port_odp) {
+        const pNum = parseInt(String(t.port_odp).trim(), 10);
+        if (!isNaN(pNum) && pNum >= 1) set.add(String(pNum).padStart(2, '0'));
+      }
+    });
+    return set;
+  }, [matchedOdp, tugas, tugasId]);
+
+  const portOptions = useMemo(() => {
+    const opts = [];
+    for (let i = 1; i <= odpCapacity; i++) {
+      const code = String(i).padStart(2, '0');
+      opts.push({ code, occupied: occupiedPortsSet.has(code) });
+    }
+    return opts;
+  }, [odpCapacity, occupiedPortsSet]);
+
+  const [portOdp, setPortOdp] = useState(() => {
+    if (task?.port_odp) return String(task.port_odp).trim().padStart(2, '0');
+    const firstFree = portOptions.find(p => !p.occupied);
+    return firstFree ? firstFree.code : '01';
+  });
+
+  // Jika port terpilih ternyata sudah terpakai saat ODP berubah, geser ke port kosong pertama
+  useEffect(() => {
+    if (isPsbJob && occupiedPortsSet.has(portOdp)) {
+      const firstFree = portOptions.find(p => !p.occupied);
+      if (firstFree) setPortOdp(firstFree.code);
+    }
+  }, [matchedOdp?.id, occupiedPortsSet, portOptions, portOdp, isPsbJob]);
+
   const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || '-18.5');
-  const [snOnt, setSnOnt] = useState(task?.assigned_sn_ont || task?.sn_ont || 'ZTEGC8B90201');
+  const [snOnt, setSnOnt] = useState(() => warehouseAllocatedSn);
+
+  // Sinkronisasi otomatis SN ONT dari gudang bila data gudang baru tiba via realtime
+  useEffect(() => {
+    if (!snOnt && warehouseAllocatedSn) {
+      setSnOnt(warehouseAllocatedSn);
+    }
+  }, [warehouseAllocatedSn, snOnt]);
+
   const [pelangganNama, setPelangganNama] = useState(() => extractCustomerName(task));
   const [catatan, setCatatan] = useState(() => buildDefaultClosingNote(task?.redaman_dbm || '-18.5'));
 
@@ -107,10 +225,10 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   const [compressionStats, setCompressionStats] = useState(null);
   const [activeStep, setActiveStep] = useState(1); // Step 1: Teknis & SN, Step 2: Rekonsiliasi Material, Step 3: Foto & Selesai
 
-  // 3. DAFTAR MATERIAL YANG AKAN DIREKONSILIASI
-  // Cari barang yang diajukan pada tiket ini dari permohonan yang disetujui / dirilis (mendukung batch)
+  // 3. DAFTAR MATERIAL YANG AKAN DIREKONSILIASI (Inisialisasi 1x per tugasId agar edit sisa material TIDAK PERNAH ter-reset!)
   const [materialList, setMaterialList] = useState([]);
   const [batchPermInfo, setBatchPermInfo] = useState(null);
+  const materialInitRef = useRef(null);
 
   useEffect(() => {
     const taskPermohonanList = permohonan.filter(p =>
@@ -122,65 +240,55 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
       id: batchMatch.id,
       tugasIds: batchMatch.tugas_ids.map(Number)
     } : null);
-    let initialList = [];
 
+    // Hanya inisialisasi daftar material 1x per tiket (atau jika sebelumnya kosong dan data permohonan baru tiba)
+    if (materialInitRef.current === tugasId && materialList.length > 0) {
+      return;
+    }
+
+    const aggregated = new Map();
     if (taskPermohonanList.length > 0) {
       taskPermohonanList.forEach(p => {
         const details = detailPermohonan.filter(d => Number(d.permohonan_id) === Number(p.id));
         details.forEach(d => {
           const item = barang.find(b => Number(b.id) === Number(d.barang_id));
           if (item) {
-            // Material default terpasang 100% (sisa 0), kecuali teknisi mencatat ada retur/sisa
             const qtyMinta = Number(d.jumlah_minta) || 1;
-            initialList.push({
-              barang_id: item.id,
-              nama_barang: item.nama_barang,
-              satuan: item.satuan,
-              jumlah_diambil: qtyMinta,
-              jumlah_terpakai: qtyMinta,
-              jumlah_sisa: 0,
-              sn: item.nama_barang.toLowerCase().includes('ont') || item.nama_barang.toLowerCase().includes('modem') ? snOnt : null
-            });
+            const key = String(item.id);
+            const isOnt = /ont|modem/i.test(item.nama_barang || '');
+            if (!aggregated.has(key)) {
+              aggregated.set(key, {
+                barang_id: item.id,
+                nama_barang: item.nama_barang,
+                satuan: item.satuan,
+                jumlah_diambil: qtyMinta,
+                jumlah_terpakai: qtyMinta,
+                jumlah_sisa: 0,
+                sn: isOnt ? (snOnt || null) : null
+              });
+            } else {
+              const ex = aggregated.get(key);
+              ex.jumlah_diambil += qtyMinta;
+              ex.jumlah_terpakai += qtyMinta;
+            }
           }
         });
       });
     }
 
-    // Jika tiket ini belum punya permohonan barang formal, berikan default material lapangan IndiHome
-    if (initialList.length === 0) {
-      initialList = [
-        {
-          barang_id: 1,
-          nama_barang: 'Kabel Dropcore 1 Core (FO)',
-          satuan: 'meter',
-          jumlah_diambil: 150,
-          jumlah_terpakai: 150,
-          jumlah_sisa: 0,
-          sn: null
-        },
-        {
-          barang_id: 2,
-          nama_barang: 'Modem ONT GPON Wi-Fi (ZTE F609)',
-          satuan: 'unit',
-          jumlah_diambil: 1,
-          jumlah_terpakai: 1,
-          jumlah_sisa: 0,
-          sn: snOnt
-        },
-        {
-          barang_id: 3,
-          nama_barang: 'Roset Optik 1 Core + Pigtail',
-          satuan: 'pcs',
-          jumlah_diambil: 1,
-          jumlah_terpakai: 1,
-          jumlah_sisa: 0,
-          sn: null
-        }
-      ];
-    }
-
+    const initialList = Array.from(aggregated.values());
     setMaterialList(initialList);
-  }, [tugasId, permohonan, detailPermohonan, barang, snOnt]);
+    if (initialList.length > 0 || taskPermohonanList.length === 0) {
+      materialInitRef.current = tugasId;
+    }
+  }, [tugasId, permohonan, detailPermohonan, barang]);
+
+  // Sinkronkan SN ONT ke baris material ONT tanpa mereset jumlah_terpakai / jumlah_sisa!
+  useEffect(() => {
+    setMaterialList(prev => prev.map(m => (
+      /ont|modem/i.test(m.nama_barang || '') ? { ...m, sn: snOnt || null } : m
+    )));
+  }, [snOnt]);
 
   // Handler upload file lokal dengan kompresi client-side (HTML Canvas 1280px / JPEG 80%)
   const handleFileChange = async (e) => {
@@ -211,32 +319,51 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
     }
   };
 
-  // Handler upload foto spesifik per slot (SN ONT, OPM dBm, atau Rumah Pelanggan)
+  // Helper fallback membaca gambar langsung via FileReader jika kompresi canvas terkendala
+  const readImageAsDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Gagal membaca file gambar'));
+      reader.readAsDataURL(file);
+    });
+
+  // Handler upload foto spesifik per slot (SN ONT, OPM dBm, atau Rumah Pelanggan) dengan fallback andal
   const handleSlotFileChange = async (e, slotKey) => {
     const selected = e.target.files?.[0];
     if (!selected) return;
     if (!selected.type.startsWith('image/')) {
-      showToast('File harus berupa gambar foto (JPG/PNG)', 'error');
+      showToast('File harus berupa gambar foto (JPG/PNG/WEBP)', 'error');
       return;
     }
 
     setIsCompressing(true);
     setCompressionSlot(slotKey);
     try {
-      const result = await compressImage(selected, 1280, 0.8);
+      let dataUrl = '';
+      let sizeInfo = '';
+      try {
+        const result = await compressImage(selected, 1024, 0.78);
+        dataUrl = result.dataUrl;
+        sizeInfo = formatFileSize(result.compressedSize);
+      } catch {
+        dataUrl = await readImageAsDataUrl(selected);
+        sizeInfo = formatFileSize(selected.size);
+      }
+
       if (slotKey === 'sn') {
-        setFotoSn(result.dataUrl);
-        showToast(`⚡ Foto SN Barcode dikompresi (${formatFileSize(result.compressedSize)})`, 'success');
+        setFotoSn(dataUrl);
+        showToast(`Foto SN Barcode berhasil diunggah (${sizeInfo})`, 'success');
       } else if (slotKey === 'opm') {
-        setFotoOpm(result.dataUrl);
-        showToast(`⚡ Foto Redaman OPM dikompresi (${formatFileSize(result.compressedSize)})`, 'success');
+        setFotoOpm(dataUrl);
+        showToast(`Foto Redaman OPM berhasil diunggah (${sizeInfo})`, 'success');
       } else if (slotKey === 'rumah') {
-        setFotoRumah(result.dataUrl);
-        setPreview(result.dataUrl);
-        showToast(`⚡ Foto Rumah/Selfie dikompresi (${formatFileSize(result.compressedSize)})`, 'success');
+        setFotoRumah(dataUrl);
+        setPreview(dataUrl);
+        showToast(`Foto Rumah/Pelanggan berhasil diunggah (${sizeInfo})`, 'success');
       }
     } catch (err) {
-      console.warn('Kompresi gambar gagal:', err);
+      console.warn('Upload gambar gagal:', err);
       showToast('Gagal memproses gambar: ' + err.message, 'error');
     } finally {
       setIsCompressing(false);
@@ -245,28 +372,35 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
     }
   };
 
-  // Handler upload foto bukti fisik sisa / kelebihan material dengan kompresi Canvas
+  // Handler upload foto bukti fisik sisa / kelebihan material dengan kompresi Canvas + fallback
   const handleFileKelebihanChange = async (e) => {
     const selected = e.target.files?.[0];
     if (!selected) return;
     if (!selected.type.startsWith('image/')) {
-      showToast('File harus berupa gambar foto (JPG/PNG)', 'error');
+      showToast('File harus berupa gambar foto (JPG/PNG/WEBP)', 'error');
       return;
     }
 
     setIsCompressingKelebihan(true);
     try {
-      const result = await compressImage(selected, 1280, 0.8);
-      setFotoKelebihan(result.dataUrl);
-      setCompressionStatsKelebihan({
-        original: formatFileSize(result.originalSize),
-        compressed: formatFileSize(result.compressedSize),
-        percent: result.savedPercent
-      });
-      showToast(`⚡ Foto sisa material dikompresi: ${formatFileSize(result.originalSize)} ➔ ${formatFileSize(result.compressedSize)} (Hemat ${result.savedPercent}%)`, 'success');
+      let dataUrl = '';
+      try {
+        const result = await compressImage(selected, 1024, 0.78);
+        dataUrl = result.dataUrl;
+        setCompressionStatsKelebihan({
+          original: formatFileSize(result.originalSize),
+          compressed: formatFileSize(result.compressedSize),
+          percent: result.savedPercent
+        });
+        showToast(`Foto sisa material siap (${formatFileSize(result.compressedSize)}, hemat ${result.savedPercent}%)`, 'success');
+      } catch {
+        dataUrl = await readImageAsDataUrl(selected);
+        showToast('Foto sisa material berhasil diunggah!', 'success');
+      }
+      setFotoKelebihan(dataUrl);
     } catch (err) {
-      console.warn('Kompresi gambar retur gagal:', err);
-      showToast('Gagal mengompresi foto retur: ' + err.message, 'error');
+      console.warn('Upload foto retur gagal:', err);
+      showToast('Gagal memproses foto retur: ' + err.message, 'error');
     } finally {
       setIsCompressingKelebihan(false);
       e.target.value = '';
@@ -306,6 +440,35 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   // SUBMIT KLOSING TIKET & REKONSILIASI MATERIAL
   const handleSubmitClosing = async () => {
     if (submitting || isCompressing || isCompressingKelebihan) return; // Cegah double submit dari klik cepat
+
+    // Validasi 1: Cek ODP Penuh & Port Terpakai untuk Pasang Baru (PSB)
+    if (isPsbJob && isSelectedOdpFull) {
+      showToast(`ODP ${displayOdpKode} sudah PENUH (${odpUsedCount}/${odpCapacity} port)! Pilih ODP lain yang masih memiliki port kosong di Langkah 1.`, 'error');
+      setActiveStep(1);
+      return;
+    }
+    if (isPsbJob && occupiedPortsSet.has(portOdp)) {
+      showToast(`Port ${portOdp} pada ODP ${displayOdpKode} sudah dipakai pelanggan lain! Pilih nomor port kosong di Langkah 1.`, 'error');
+      setActiveStep(1);
+      return;
+    }
+
+    // Validasi 2: Pastikan SN ONT terisi jika mengambil perangkat ONT/Modem
+    const hasOntItem = materialList.some(m => /ont|modem/i.test(m.nama_barang || ''));
+    if (hasOntItem && !String(snOnt || '').trim()) {
+      showToast('Serial Number (SN) Modem ONT wajib diisi sesuai perangkat yang diambil dari gudang!', 'warning');
+      setActiveStep(1);
+      return;
+    }
+
+    // Validasi 3: Jika ada material berlebih, pastikan rincian/jumlah sisa dicatat
+    const hasAnyLeftoverQty = materialList.some(m => (Number(m.jumlah_sisa) || 0) > 0);
+    if (adaKelebihanMaterial && !hasAnyLeftoverQty && !String(rincianKelebihan || '').trim()) {
+      showToast('Harap isi jumlah sisa material atau tuliskan rincian kelebihan material di Langkah 2.', 'warning');
+      setActiveStep(2);
+      return;
+    }
+
     setSubmitting(true);
 
     // Rekonsiliasi Realistis: Jika teknisi memilih TIDAK ADA material berlebih,
@@ -318,29 +481,46 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
           jumlah_sisa: 0
         };
       }
-      return item;
+      const diambil = Number(item.jumlah_diambil) || 0;
+      const terpakai = Math.max(0, Math.min(diambil, Number(item.jumlah_terpakai) || 0));
+      return {
+        ...item,
+        jumlah_terpakai: terpakai,
+        jumlah_sisa: Math.max(0, diambil - terpakai)
+      };
     });
 
+    const sisaItemsSummary = reconciledList
+      .filter(it => (Number(it.jumlah_sisa) || 0) > 0)
+      .map(it => `${it.nama_barang}: sisa ${it.jumlah_sisa} ${it.satuan}`)
+      .join(', ');
+
+    const finalRincian = adaKelebihanMaterial
+      ? (String(rincianKelebihan || '').trim() || sisaItemsSummary || 'Material berlebih siap diretur ke STO')
+      : 'Tidak ada material berlebih (terpakai pas)';
+
     const closingPayload = {
-      fotoBuktiUrl: fotoRumah || fotoSn || preview,
-      foto_sn: fotoSn,
-      foto_opm: fotoOpm,
-      foto_rumah: fotoRumah,
-      foto_sisa: adaKelebihanMaterial ? fotoKelebihan : null,
+      fotoBuktiUrl: fotoRumah || fotoSn || fotoOpm || preview || '',
+      foto_sn: fotoSn || '',
+      foto_opm: fotoOpm || '',
+      foto_rumah: fotoRumah || '',
+      foto_sisa: adaKelebihanMaterial ? (fotoKelebihan || null) : null,
       catatan,
-      odp_id: odpId,
+      odp_id: matchedOdp?.id || odpId,
+      odp_kode: displayOdpKode,
       port_odp: portOdp,
       redaman_dbm: redamanDbm,
-      sn_ont: snOnt,
+      sn_ont: String(snOnt || '').trim().toUpperCase(),
       pelanggan_nama: pelangganNama,
       retur_ke_gudang: adaKelebihanMaterial && konfirmasiRetur,
       kelebihan_material: {
-        ada: adaKelebihanMaterial,
-        rincian: adaKelebihanMaterial ? (rincianKelebihan || 'Material berlebih siap diretur ke STO') : 'Tidak ada material berlebih (terpakai pas)',
-        foto: adaKelebihanMaterial ? fotoKelebihan : null
+        ada: adaKelebihanMaterial || reconciledList.some(r => r.jumlah_sisa > 0),
+        rincian: finalRincian,
+        foto: adaKelebihanMaterial ? (fotoKelebihan || null) : null,
+        retur_ke_gudang: adaKelebihanMaterial && konfirmasiRetur
       },
       reconciliation: reconciledList,
-      bastp_number: `BASTP/TA-PYK/2026/${String(tugasId).padStart(4, '0')}`
+      bastp_number: `BASTP/TA-PYK/${new Date().getFullYear()}/${String(tugasId).padStart(4, '0')}`
     };
 
     try {
@@ -478,29 +658,46 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">ID ODP Tiang:</label>
-                    <input
-                      type="text"
-                      value={odpId}
+                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">Titik ODP Tiang (Realtime):</label>
+                    <select
+                      value={matchedOdp ? String(matchedOdp.id) : odpId}
                       onChange={(e) => setOdpId(e.target.value)}
-                      placeholder="Contoh: ODP-PYK-FA/014"
-                      className={`w-full p-2.5 rounded-xl border font-mono text-xs outline-none ${
-                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      className={`w-full p-2.5 rounded-xl border font-mono text-xs outline-none cursor-pointer ${
+                        isPsbJob && isSelectedOdpFull
+                          ? 'border-rose-500 text-rose-400 bg-rose-950/30'
+                          : isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
                       }`}
-                    />
+                    >
+                      {odp.map(o => {
+                        const cap = Number(o.kapasitas_port) || 8;
+                        const used = Number(o.port_terpakai) || 0;
+                        const full = used >= cap || String(o.status || '').toLowerCase() === 'penuh';
+                        return (
+                          <option key={o.id} value={String(o.id)} disabled={isPsbJob && full}>
+                            {o.kode_odp} ({used}/{cap}{full ? ' PENUH' : ''})
+                          </option>
+                        );
+                      })}
+                    </select>
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">Port ODP:</label>
-                    <input
-                      type="text"
+                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">Port ODP (Realtime):</label>
+                    <select
                       value={portOdp}
                       onChange={(e) => setPortOdp(e.target.value)}
-                      placeholder="Contoh: 03 (Port 1-16)"
-                      className={`w-full p-2.5 rounded-xl border font-mono text-xs outline-none ${
-                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      className={`w-full p-2.5 rounded-xl border font-mono text-xs outline-none cursor-pointer ${
+                        isPsbJob && occupiedPortsSet.has(portOdp)
+                          ? 'border-rose-500 text-rose-400 bg-rose-950/30'
+                          : isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
                       }`}
-                    />
+                    >
+                      {portOptions.map(opt => (
+                        <option key={opt.code} value={opt.code} disabled={isPsbJob && opt.occupied}>
+                          Port {opt.code} {opt.occupied ? '(TERPAKAI)' : '(Kosong)'}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div>
@@ -531,30 +728,58 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                 </p>
               </div>
 
-              {/* Serial Number ONT */}
+              {/* Serial Number ONT (Otomatis dari Alokasi SN ONT Gudang) */}
               <div className={`p-4 rounded-2xl border space-y-3 ${
                 isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
               }`}>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <span className="font-bold text-slate-400 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
                     <Barcode className="w-3.5 h-3.5 text-purple-400" />
                     <span>Serial Number (SN Barcode ONT / Modem Pelanggan):</span>
                   </span>
+                  {warehouseAllocatedSn ? (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                      ✓ Otomatis dari SN Gudang
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                      Pilih / Input SN Fisik
+                    </span>
+                  )}
                 </div>
+
+                {warehouseSerialOptions.length > 0 && (
+                  <select
+                    value={warehouseSerialOptions.some(opt => opt.sn === snOnt) ? snOnt : ''}
+                    onChange={(e) => {
+                      if (e.target.value) setSnOnt(e.target.value);
+                    }}
+                    className={`w-full p-2 rounded-xl border font-mono text-xs outline-none cursor-pointer ${
+                      isDark ? 'bg-slate-900 border-purple-500/40 text-purple-300' : 'bg-white border-purple-300 text-purple-700'
+                    }`}
+                  >
+                    <option value="">-- Pilih SN ONT Terdaftar dari Stok Gudang ({warehouseSerialOptions.length} unit) --</option>
+                    {warehouseSerialOptions.map(opt => (
+                      <option key={opt.sn} value={opt.sn}>
+                        {opt.sn} — {opt.model} {opt.isAllocated ? '(Dialokasikan untuk Tiket Ini)' : '(Ready Gudang)'}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={snOnt}
-                    onChange={(e) => setSnOnt(e.target.value)}
-                    placeholder="Contoh: ZTEGC8B90112"
-                    className={`flex-1 p-2.5 rounded-xl border font-mono font-bold tracking-wider text-xs outline-none ${
+                    onChange={(e) => setSnOnt(e.target.value.toUpperCase())}
+                    placeholder="Masukkan / scan SN ONT fisik yang dipasang di pelanggan..."
+                    className={`flex-1 p-2.5 rounded-xl border font-mono font-bold tracking-wider uppercase text-xs outline-none ${
                       isDark ? 'bg-slate-900 border-slate-700 text-emerald-400' : 'bg-white border-slate-300 text-emerald-600'
                     }`}
                   />
                 </div>
                 <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[11px]">
-                  <strong>Binding CPE Pelanggan:</strong> Perangkat modem dengan SN ini akan resmi dialokasikan permanen ke rumah pelanggan (bukan lagi on-hand teknisi).
+                  <strong>Binding CPE Pelanggan:</strong> SN ONT otomatis tersinkron dari rilis gudang dan akan terikat permanen ke pelanggan ini pada dokumen BASTP.
                 </div>
               </div>
 

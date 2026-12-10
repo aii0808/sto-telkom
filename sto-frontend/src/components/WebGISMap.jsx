@@ -198,6 +198,16 @@ const MAP_LAYERS = {
   }
 };
 
+// Helper sanitasi HTML ketat untuk mencegah Stored XSS & rusak akibat karakter kutip (', ", <, >) di Leaflet popup/tooltip
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Helper validasi koordinat GPS aman (-90 s/d 90 dan -180 s/d 180, bukan 0,0)
 export function isValidCoord(lat, lng) {
   const pLat = parseFloat(String(lat).replace(',', '.'));
@@ -324,41 +334,91 @@ export default function WebGISMap({
     updateOdp,
     deleteOdp,
     currentUser,
-    showToast
+    showToast,
+    showConfirm
   } = useApp();
 
-  const isPimpinan = currentUser?.role === 'pimpinan' || (() => {
-    try {
-      const u = JSON.parse(sessionStorage.getItem('sto_active_user') || 'null');
-      return u?.role === 'pimpinan';
-    } catch {
-      return false;
-    }
-  })();
+  const isPimpinan = currentUser?.role === 'pimpinan';
 
-  // Armada Teknisi Lapangan (Live GPS)
+  // Armada Teknisi Lapangan (100% Sinkron Realtime dengan Status & Lokasi Tugas di Dashboard Pimpinan)
   const fieldTechs = useMemo(() => {
-    const techs = users.filter(u => u.role === 'teknisi');
-    const tech1 = techs[0] || { id: 2, nama_lengkap: 'Ari Teknisi', phone: '0812-8921-3341' };
-    const tech2 = techs[1] || { id: 3, nama_lengkap: 'Fadli Ramadhan', phone: '0812-8921-3342' };
+    const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
+    const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : 100.624482;
+    const isActiveStatus = (st) => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(st || '').toLowerCase().trim());
 
-    return [
-      {
-        ...tech1,
-        lat: -0.2278,
-        lng: 100.6322,
-        status: 'Live GPS • Menuju Pelanggan',
-        lokasi_tugas: 'Koto Nan IV, Payakumbuh'
-      },
-      {
-        ...tech2,
-        lat: -0.2295,
-        lng: 100.6348,
-        status: 'Live GPS • Sedang Bekerja Splicing',
-        lokasi_tugas: 'Balai Nan Duo, Payakumbuh'
+    const uniqueTechs = [];
+    const seenIds = new Set();
+    (users || []).forEach(u => {
+      if (
+        u &&
+        u.id != null &&
+        u.role === 'teknisi' &&
+        Number(u.id) !== 99 &&
+        !String(u.nama_lengkap || '').toLowerCase().includes('pool') &&
+        !seenIds.has(String(u.id))
+      ) {
+        seenIds.add(String(u.id));
+        uniqueTechs.push(u);
       }
-    ];
-  }, [users]);
+    });
+
+    return uniqueTechs.map((tech, idx) => {
+      const activeTask = (tugas || []).find(
+        t => Number(t.teknisi_id) === Number(tech.id) && isActiveStatus(t.status)
+      );
+
+      if (activeTask) {
+        const cust = parseTaskDetails(activeTask);
+        const linkedOdp = (odp || []).find(
+          o =>
+            (activeTask.odp_id != null && String(o.id) === String(activeTask.odp_id)) ||
+            (activeTask.odp_kode && o.kode_odp && String(o.kode_odp).toUpperCase() === String(activeTask.odp_kode).toUpperCase())
+        );
+
+        let lat = null;
+        let lng = null;
+        let gpsLabel = `Bertugas • Tiket #${activeTask.id}`;
+
+        if (activeTask.checkin?.verified && isValidCoord(activeTask.checkin.lat, activeTask.checkin.lng)) {
+          lat = parseFloat(activeTask.checkin.lat);
+          lng = parseFloat(activeTask.checkin.lng);
+          gpsLabel = `Check-In Lokasi • Tiket #${activeTask.id}`;
+        } else if (linkedOdp && isValidCoord(linkedOdp.latitude, linkedOdp.longitude)) {
+          lat = parseFloat(linkedOdp.latitude);
+          lng = parseFloat(linkedOdp.longitude);
+        } else if (isValidCoord(activeTask.target_lat ?? activeTask.latitude, activeTask.target_lng ?? activeTask.longitude)) {
+          lat = parseFloat(activeTask.target_lat ?? activeTask.latitude);
+          lng = parseFloat(activeTask.target_lng ?? activeTask.longitude);
+        } else {
+          lat = stoLat;
+          lng = stoLng;
+        }
+
+        return {
+          ...tech,
+          lat,
+          lng,
+          isActive: true,
+          taskId: activeTask.id,
+          status: gpsLabel,
+          lokasi_tugas: cust.address || activeTask.lokasi || 'Payakumbuh'
+        };
+      }
+
+      // Teknisi Siaga di Posko: posisikan tepat di Sentral STO dengan offset mikro agar pin tidak saling menumpuk
+      const angle = (idx * 2 * Math.PI) / Math.max(1, uniqueTechs.length);
+      const jitter = uniqueTechs.length > 1 ? 0.00018 : 0;
+      return {
+        ...tech,
+        lat: Number((stoLat + Math.sin(angle) * jitter).toFixed(6)),
+        lng: Number((stoLng + Math.cos(angle) * jitter).toFixed(6)),
+        isActive: false,
+        taskId: null,
+        status: 'Siaga di Posko STO',
+        lokasi_tugas: STO_COORDINATES?.alamat || 'Kantor Sentral STO Payakumbuh, Koto Nan IV'
+      };
+    });
+  }, [users, tugas, odp, STO_COORDINATES]);
 
   const [activeLayerId, setActiveLayerId] = useState(() => {
     return localStorage.getItem('sto_selected_map_layer') || 'satellite';
@@ -424,31 +484,37 @@ export default function WebGISMap({
     }
   }, [odpToEdit, odp]);
 
-  // Expose global callback agar popup Leaflet bisa memanggil Edit/Delete
-  useEffect(() => {
-    window.__handleWebGisEditOdp = (id) => {
-      const target = odp.find(o => Number(o.id) === Number(id));
-      if (target) {
-        if (typeof onEditOdp === 'function') {
-          onEditOdp(target);
-        } else {
-          setEditingOdp(target);
-          setShowEditModal(true);
-        }
-      }
-    };
+  // Handler aman untuk aksi Edit / Hapus ODP dari popup Leaflet (DOM event listener, bebas inline onclick & bebas XSS)
+  const handlePopupEditOdpRef = useRef(null);
+  const handlePopupDeleteOdpRef = useRef(null);
 
-    window.__handleWebGisDeleteOdp = (id, kode) => {
-      if (window.confirm(`Konfirmasi Hapus: Apakah Anda yakin ingin menghapus titik ODP '${kode}'?`)) {
-        deleteOdp(id);
-      }
-    };
+  handlePopupEditOdpRef.current = (point) => {
+    if (!point) return;
+    if (typeof onEditOdp === 'function') {
+      onEditOdp(point);
+    } else {
+      setEditingOdp({ ...point });
+      setShowEditModal(true);
+    }
+  };
 
-    return () => {
-      delete window.__handleWebGisEditOdp;
-      delete window.__handleWebGisDeleteOdp;
-    };
-  }, [odp, deleteOdp, onEditOdp]);
+  handlePopupDeleteOdpRef.current = async (point) => {
+    if (!point) return;
+    const confirmed = await showConfirm({
+      title: 'Hapus Titik ODP Permanen?',
+      message: `Titik ODP "${point.kode_odp}" (${point.alamat || point.nama_lokasi || 'Payakumbuh'}) akan dihapus permanen dari peta WebGIS & database Supabase.`,
+      confirmText: 'Ya, Hapus Permanen',
+      cancelText: 'Batal',
+      variant: 'danger'
+    });
+    if (confirmed) {
+      try {
+        await deleteOdp(point.id);
+      } catch {
+        // Toast error sudah ditangani di AppContext
+      }
+    }
+  };
 
   // Kelompokkan ODP berdasarkan Wilayah
   const groupedOdps = useMemo(() => {
@@ -842,10 +908,9 @@ export default function WebGISMap({
           duration: 1.2
         });
       }
-
-      showToast(`🎯 ODP '${payload.kode_odp}' berhasil disimpan & tampil di WebGIS!`, 'success');
     } catch (err) {
-      showToast('Gagal mendaftarkan titik ODP: ' + err.message, 'error');
+      // Toast error dari server/database sudah ditampilkan oleh AppContext
+      console.warn('[WebGIS] addOdp error:', err?.message);
     } finally {
       setIsSubmittingOdp(false);
     }
@@ -854,31 +919,33 @@ export default function WebGISMap({
   // Handler Update ODP
   const handleSaveEditOdp = async (e) => {
     e.preventDefault();
-    if (!editingOdp) return;
+    if (!editingOdp || isSubmittingOdp) return;
 
+    setIsSubmittingOdp(true);
     try {
-      const safeLat = parseGpsCoord(editingOdp.latitude, STO_COORDINATES?.lat || -0.228500);
-      const safeLng = parseGpsCoord(editingOdp.longitude, STO_COORDINATES?.lng || 100.633500);
+      const safeLat = parseGpsCoord(editingOdp.latitude, STO_COORDINATES?.lat || -0.228582);
+      const safeLng = parseGpsCoord(editingOdp.longitude, STO_COORDINATES?.lng || 100.624482);
 
       const rawDbm = parseFloat(String(editingOdp.redaman_dbm).replace(',', '.')) || -18.5;
       const safeDbm = rawDbm > 0 ? -rawDbm : rawDbm;
 
       await updateOdp(editingOdp.id, {
-        kode_odp: editingOdp.kode_odp,
-        alamat: editingOdp.alamat || editingOdp.nama_lokasi,
-        nama_lokasi: editingOdp.alamat || editingOdp.nama_lokasi,
+        kode_odp: String(editingOdp.kode_odp || '').toUpperCase().trim(),
+        alamat: String(editingOdp.alamat || editingOdp.nama_lokasi || '').trim(),
+        nama_lokasi: String(editingOdp.alamat || editingOdp.nama_lokasi || '').trim(),
         latitude: safeLat,
         longitude: safeLng,
         kapasitas_port: parseInt(editingOdp.kapasitas_port, 10) || 8,
         port_terpakai: parseInt(editingOdp.port_terpakai, 10) || 0,
-        redaman_dbm: Number(safeDbm.toFixed(1)),
+        redaman_dbm: Number(safeDbm.toFixed(2)),
         status: editingOdp.status
       });
 
       handleCloseEditModal();
-      showToast(`Data ODP '${editingOdp.kode_odp}' berhasil diperbarui!`, 'success');
     } catch (err) {
-      showToast('Gagal memperbarui data ODP: ' + err.message, 'error');
+      console.warn('[WebGIS] updateOdp error:', err?.message);
+    } finally {
+      setIsSubmittingOdp(false);
     }
   };
 
@@ -1164,16 +1231,20 @@ export default function WebGISMap({
         });
 
         const address = point.alamat || point.nama_lokasi || 'Koto Nan IV Payakumbuh';
+        const safeKodeOdp = escapeHtml(point.kode_odp);
+        const safeWilayah = escapeHtml(getOdpWilayah(point));
+        const safeAddress = escapeHtml(address);
+        const safePointId = escapeHtml(point.id);
         const rawOdpDbm = point.redaman_dbm != null ? Number(point.redaman_dbm) : 18.5;
         const odpDbmMag = !isNaN(rawOdpDbm) && rawOdpDbm !== 0 ? Math.abs(rawOdpDbm) : 18.5;
         const formattedOdpDbm = `-${odpDbmMag.toFixed(1)} dBm`;
 
         const pimpinanActions = isPimpinan ? `
           <div class="pt-2 mt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end gap-1.5">
-            <button onclick="window.__handleWebGisEditOdp(${point.id})" class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
+            <button type="button" data-webgis-action="edit-odp" class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
               ✏️ Edit ODP
             </button>
-            <button onclick="window.__handleWebGisDeleteOdp(${point.id}, '${point.kode_odp}')" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
+            <button type="button" data-webgis-action="delete-odp" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
               🗑️ Hapus
             </button>
           </div>
@@ -1182,7 +1253,7 @@ export default function WebGISMap({
         const odpMarker = L.marker([lat, lng], { icon: odpIcon })
           .bindTooltip(`
             <div class="px-2 py-0.5 rounded-full ${statusBadge} text-white font-extrabold text-[9px] shadow-lg whitespace-nowrap flex items-center gap-1 border border-white/60">
-              <span>${point.kode_odp}</span>
+              <span>${safeKodeOdp}</span>
               <span class="bg-black/30 px-1 rounded text-[8px]">${usedPort}/${totalPort}</span>
             </div>
           `, {
@@ -1193,11 +1264,11 @@ export default function WebGISMap({
             className: 'odp-leaflet-tooltip'
           })
           .bindPopup(`
-            <div class="p-3 text-xs min-w-[260px] text-slate-800 dark:text-slate-100">
+            <div class="p-3 text-xs min-w-[260px] text-slate-800 dark:text-slate-100" data-odp-id="${safePointId}">
               <div class="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
                 <div>
-                  <span class="font-black text-sm text-blue-600 dark:text-blue-400">${point.kode_odp}</span>
-                  <div class="text-[10px] text-slate-400 font-mono">${getOdpWilayah(point)}</div>
+                  <span class="font-black text-sm text-blue-600 dark:text-blue-400">${safeKodeOdp}</span>
+                  <div class="text-[10px] text-slate-400 font-mono">${safeWilayah}</div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-bold text-white ${statusBadge}">
                   ${statusText}
@@ -1207,7 +1278,7 @@ export default function WebGISMap({
               <div class="mt-2.5 space-y-1.5 text-[11px]">
                 <div>
                   <span class="text-slate-400 text-[10px]">Alamat / Lokasi Tiang:</span>
-                  <div class="font-semibold text-slate-700 dark:text-slate-200">${address}</div>
+                  <div class="font-semibold text-slate-700 dark:text-slate-200">${safeAddress}</div>
                 </div>
 
                 <div class="pt-1.5 border-t border-slate-100 dark:border-slate-800">
@@ -1226,13 +1297,37 @@ export default function WebGISMap({
                 </div>
 
                 <div class="text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <strong>Koordinat GPS:</strong> ${lat.toFixed(5)}, ${lng.toFixed(5)}
+                  <strong>Koordinat GPS:</strong> ${lat.toFixed(6)}, ${lng.toFixed(6)}
                 </div>
 
                 ${pimpinanActions}
               </div>
             </div>
           `, popupPanOptions);
+
+        // Pasang DOM event listener aman saat popup dibuka (anti-XSS & anti-error tanda kutip tunggal ')
+        odpMarker.on('popupopen', (evt) => {
+          const popupEl = evt.popup?.getElement?.();
+          if (!popupEl) return;
+          const editBtn = popupEl.querySelector('[data-webgis-action="edit-odp"]');
+          const deleteBtn = popupEl.querySelector('[data-webgis-action="delete-odp"]');
+          if (editBtn) {
+            editBtn.onclick = (clickEv) => {
+              clickEv.preventDefault();
+              clickEv.stopPropagation();
+              odpMarker.closePopup();
+              handlePopupEditOdpRef.current?.(point);
+            };
+          }
+          if (deleteBtn) {
+            deleteBtn.onclick = (clickEv) => {
+              clickEv.preventDefault();
+              clickEv.stopPropagation();
+              odpMarker.closePopup();
+              handlePopupDeleteOdpRef.current?.(point);
+            };
+          }
+        });
 
         odpMarker.on('click', () => {
           onSelectOdpRef.current?.(point.id);
@@ -1269,11 +1364,18 @@ export default function WebGISMap({
           iconAnchor: [16, 36]
         });
 
+        const safeTicketNum = escapeHtml(ticketNum);
+        const safeCustName = escapeHtml(cust.name || ticketNum);
+        const safeCustTelp = cust.telp ? ` (${escapeHtml(cust.telp)})` : '';
+        const safeCustAddr = escapeHtml(cust.address || task.lokasi);
+        const safeAssignedTech = escapeHtml(assignedTech);
+        const safeTaskStatus = escapeHtml(task.status || 'Open');
+
         const taskMarker = L.marker([tLat, tLng], { icon: taskIcon })
           .bindTooltip(`
             <div class="px-2 py-0.5 rounded-full ${config.bgTw} text-white font-extrabold text-[9px] shadow-lg whitespace-nowrap flex items-center gap-1 border border-white/60">
               <span>${config.code}</span>
-              <span>${cust.name || ticketNum}</span>
+              <span>${safeCustName}</span>
             </div>
           `, {
             direction: 'top',
@@ -1286,32 +1388,32 @@ export default function WebGISMap({
             <div class="p-3 text-xs min-w-[250px] text-slate-800 dark:text-slate-100">
               <div class="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
                 <div>
-                  <span class="font-black text-sm text-blue-600 dark:text-blue-400">#${ticketNum}</span>
-                  <div class="text-[10px] text-slate-400 font-semibold">${config.type}</div>
+                  <span class="font-black text-sm text-blue-600 dark:text-blue-400">#${safeTicketNum}</span>
+                  <div class="text-[10px] text-slate-400 font-semibold">${escapeHtml(config.type)}</div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-bold ${config.badgeBg}">
-                  ${task.status || 'Open'}
+                  ${safeTaskStatus}
                 </span>
               </div>
 
               <div class="mt-2.5 space-y-1.5 text-[11px]">
                 <div>
                   <span class="text-slate-400 text-[10px]">Pelanggan:</span>
-                  <div class="font-bold text-slate-800 dark:text-slate-100">${cust.name} ${cust.telp ? `(${cust.telp})` : ''}</div>
+                  <div class="font-bold text-slate-800 dark:text-slate-100">${safeCustName}${safeCustTelp}</div>
                 </div>
 
                 <div>
                   <span class="text-slate-400 text-[10px]">Alamat Pemasangan:</span>
-                  <div class="font-semibold text-slate-700 dark:text-slate-200">${cust.address || task.lokasi}</div>
+                  <div class="font-semibold text-slate-700 dark:text-slate-200">${safeCustAddr}</div>
                 </div>
 
                 <div class="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px]">
                   <span class="text-slate-400">Teknisi Penanggung Jawab:</span>
-                  <span class="font-semibold text-slate-700 dark:text-slate-200">${assignedTech}</span>
+                  <span class="font-semibold text-slate-700 dark:text-slate-200">${safeAssignedTech}</span>
                 </div>
 
                 <div class="text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <strong>Koordinat GPS:</strong> ${tLat.toFixed(5)}, ${tLng.toFixed(5)}
+                  <strong>Koordinat GPS:</strong> ${tLat.toFixed(6)}, ${tLng.toFixed(6)}
                 </div>
               </div>
             </div>
@@ -1330,17 +1432,27 @@ export default function WebGISMap({
     if (showTasks && Array.isArray(fieldTechs)) {
       fieldTechs.forEach(tech => {
         if (!tech || !isValidCoord(tech.lat, tech.lng)) return;
+        const safeTechName = escapeHtml(tech.nama_lengkap);
+        const safeTechStatus = escapeHtml(tech.status);
+        const safeTechLoc = escapeHtml(tech.lokasi_tugas);
+        const safeTechEmail = escapeHtml(tech.email || '-');
+        const techPinBg = tech.isActive ? 'bg-cyan-500 ring-cyan-400/40' : 'bg-emerald-600 ring-emerald-400/40';
+        const techBadgeColor = tech.isActive ? 'bg-cyan-600' : 'bg-emerald-600';
+        const techStateBadge = tech.isActive
+          ? '<span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">ON-DUTY</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">SIAGA POSKO</span>';
+
         const techIcon = L.divIcon({
           className: 'custom-tech-marker',
           html: `
             <div class="flex flex-col items-center cursor-pointer transition-transform hover:scale-110" style="transform: translate(-50%, -100%);">
-              <div class="w-8 h-8 rounded-full bg-cyan-500 border-2 border-white shadow-2xl flex items-center justify-center text-white ring-4 ring-cyan-400/40">
+              <div class="w-8 h-8 rounded-full ${techPinBg} border-2 border-white shadow-2xl flex items-center justify-center text-white ring-4">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/>
                   <circle cx="12" cy="7" r="4"/>
                 </svg>
               </div>
-              <div class="w-2 h-2 rotate-45 -mt-1 border-r-2 border-b-2 border-white bg-cyan-500"></div>
+              <div class="w-2 h-2 rotate-45 -mt-1 border-r-2 border-b-2 border-white ${tech.isActive ? 'bg-cyan-500' : 'bg-emerald-600'}"></div>
             </div>
           `,
           iconSize: [32, 38],
@@ -1349,9 +1461,9 @@ export default function WebGISMap({
 
         const techMarker = L.marker([tech.lat, tech.lng], { icon: techIcon })
           .bindTooltip(`
-            <div class="px-2.5 py-0.5 rounded-full bg-cyan-600 text-white font-extrabold text-[10px] border border-white shadow-xl whitespace-nowrap flex items-center gap-1.5">
+            <div class="px-2.5 py-0.5 rounded-full ${techBadgeColor} text-white font-extrabold text-[10px] border border-white shadow-xl whitespace-nowrap flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-              <span>Teknisi: ${tech.nama_lengkap} (Live GPS)</span>
+              <span>${safeTechName} (${tech.isActive ? 'Bertugas' : 'Siaga STO'})</span>
             </div>
           `, {
             direction: 'top',
@@ -1364,18 +1476,16 @@ export default function WebGISMap({
             <div class="p-3 text-xs min-w-[240px] text-slate-800 dark:text-slate-100">
               <div class="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-700">
                 <div class="font-extrabold text-cyan-600 text-sm flex items-center gap-1.5">
-                  <span>👷</span> ${tech.nama_lengkap}
+                  <span>👷</span> ${safeTechName}
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
-                  LIVE GPS
-                </span>
+                ${techStateBadge}
               </div>
               <div class="mt-2 space-y-1 text-[11px]">
-                <div><strong>Status:</strong> ${tech.status}</div>
-                <div><strong>Area Tugas:</strong> ${tech.lokasi_tugas}</div>
-                <div><strong>Kontak:</strong> ${tech.phone || '0812-8921-3341'}</div>
+                <div><strong>Status:</strong> ${safeTechStatus}</div>
+                <div><strong>Lokasi Saat Ini:</strong> ${safeTechLoc}</div>
+                <div><strong>Email:</strong> ${safeTechEmail}</div>
                 <div class="text-[10px] text-slate-400 pt-1 font-mono">
-                  GPS: ${tech.lat.toFixed(4)}, ${tech.lng.toFixed(4)}
+                  GPS: ${tech.lat.toFixed(6)}, ${tech.lng.toFixed(6)}
                 </div>
               </div>
             </div>
@@ -1844,12 +1954,8 @@ export default function WebGISMap({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        if (window.confirm(`Hapus ODP ${point.kode_odp}?`)) {
-                                          deleteOdp(point.id);
-                                        }
-                                      }}
-                                      className="p-1 text-slate-400 hover:text-rose-400 rounded"
+                                      onClick={() => handlePopupDeleteOdpRef.current?.(point)}
+                                      className="p-1 text-slate-400 hover:text-rose-400 rounded cursor-pointer"
                                       title="Hapus ODP"
                                     >
                                       <Trash2 className="w-3 h-3" />

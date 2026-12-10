@@ -6,7 +6,8 @@ import {
   XCircle,
   ShieldCheck,
   MapPin,
-  Package
+  Package,
+  AlertTriangle
 } from 'lucide-react';
 import { parseTaskDetails } from '../utils/taskFormatter';
 
@@ -19,15 +20,29 @@ function ApprovalMaterial({ hideHeader = false }) {
     detailPermohonan,
     users,
     approveMaterial,
-    rejectMaterial
+    rejectMaterial,
+    showPrompt
   } = useApp();
 
   const [pesan, setPesan] = useState('');
   const [error, setError] = useState('');
   const [processingId, setProcessingId] = useState(null);
 
-  // 1. Build enriched pending list reactively with useMemo (mendukung tiket tunggal & batch multi-pelanggan)
+  // 1. Build enriched pending list reactively with useMemo (mendukung tiket tunggal, batch, & validasi stok riil gudang)
   const permohonanList = useMemo(() => {
+    // Hitung reservasi stok dari permohonan yang sudah Approved tetapi belum Released
+    const reservedByBarang = new Map();
+    permohonan
+      .filter(p => String(p.status || '').toLowerCase() === 'approved')
+      .forEach(p => {
+        detailPermohonan
+          .filter(d => Number(d.permohonan_id) === Number(p.id))
+          .forEach(d => {
+            const bId = Number(d.barang_id);
+            reservedByBarang.set(bId, (reservedByBarang.get(bId) || 0) + (Number(d.jumlah_minta) || 0));
+          });
+      });
+
     return permohonan.filter(p => String(p.status || '').toLowerCase() === 'pending').map(p => {
       const taskIds = Array.isArray(p.tugas_ids) && p.tugas_ids.length > 0
         ? p.tugas_ids.map(Number)
@@ -39,19 +54,29 @@ function ApprovalMaterial({ hideHeader = false }) {
       };
       const details = detailPermohonan.filter(d => Number(d.permohonan_id) === Number(p.id)).map(d => {
         const item = barang.find(b => Number(b.id) === Number(d.barang_id));
+        const physicalStock = Number(item?.stok) || 0;
+        const reserved = reservedByBarang.get(Number(d.barang_id)) || 0;
+        const availableStock = Math.max(0, physicalStock - reserved);
+        const qtyMinta = Number(d.jumlah_minta) || 0;
         return {
           ...d,
           nama_barang: item?.nama_barang || `Barang #${d.barang_id}`,
-          satuan: item?.satuan || 'pcs'
+          satuan: item?.satuan || 'pcs',
+          stok_gudang: physicalStock,
+          stok_tersedia: availableStock,
+          isStockEnough: Boolean(item) && availableStock >= qtyMinta
         };
       });
+
+      const isAllStockEnough = details.length > 0 && details.every(d => d.isStockEnough);
 
       return {
         ...p,
         parentTask,
         parentTasks,
         tech,
-        details
+        details,
+        isAllStockEnough
       };
     });
   }, [permohonan, tugas, detailPermohonan, barang, users]);
@@ -74,10 +99,15 @@ function ApprovalMaterial({ hideHeader = false }) {
 
   const handleReject = async (id) => {
     if (processingId) return;
-    const reason = window.prompt(
-      'Masukkan catatan arahan untuk teknisi:',
-      'Kebutuhan material perlu disesuaikan kembali. Silakan periksa jenis/kuantitas kabel atau perangkat ONT dan ajukan ulang.'
-    );
+    const reason = await showPrompt({
+      title: `Tolak Permohonan #${id}?`,
+      message: 'Berikan catatan arahan perbaikan agar teknisi dapat menyesuaikan material dan mengajukan ulang.',
+      inputLabel: 'Catatan Arahan Pimpinan untuk Teknisi:',
+      defaultValue: 'Kebutuhan material perlu disesuaikan kembali. Silakan periksa jenis/kuantitas kabel atau perangkat ONT dan ajukan ulang.',
+      confirmText: 'Tolak & Kirim Arahan',
+      cancelText: 'Batal',
+      variant: 'danger'
+    });
     if (reason === null) return; // Pimpinan membatalkan aksi tolak
 
     setProcessingId(id);
@@ -242,16 +272,32 @@ function ApprovalMaterial({ hideHeader = false }) {
                         <div
                           key={d.id}
                           className={`flex items-center justify-between p-2 rounded-xl text-xs border ${
-                            isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-slate-100 border-slate-200'
+                            !d.isStockEnough
+                              ? 'bg-rose-950/30 border-rose-500/40'
+                              : isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-slate-100 border-slate-200'
                           }`}
                         >
-                          <span className="font-medium truncate">• {d.nama_barang}</span>
-                          <span className="font-extrabold text-amber-500 whitespace-nowrap ml-2">
+                          <div className="min-w-0 flex-1">
+                            <span className="font-medium truncate block">• {d.nama_barang}</span>
+                            <span className={`text-[10px] font-mono ${d.isStockEnough ? 'text-emerald-400' : 'text-rose-400 font-bold'}`}>
+                              Stok Tersedia: {d.stok_tersedia} {d.satuan} {!d.isStockEnough ? '(TIDAK CUKUP!)' : ''}
+                            </span>
+                          </div>
+                          <span className={`font-extrabold whitespace-nowrap ml-2 ${d.isStockEnough ? 'text-amber-500' : 'text-rose-400'}`}>
                             {d.jumlah_minta} {d.satuan}
                           </span>
                         </div>
                       ))}
                     </div>
+
+                    {!p.isAllStockEnough && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] font-semibold flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                        <span>
+                          Persetujuan diblokir otomatis karena stok fisik gudang tidak mencukupi. Harap tolak permohonan ini atau minta Gudang melakukan restock terlebih dahulu.
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -260,11 +306,25 @@ function ApprovalMaterial({ hideHeader = false }) {
                   <button
                     type="button"
                     onClick={() => handleApprove(p.id)}
-                    disabled={processingId === p.id}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-md shadow-emerald-950/30 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                    disabled={processingId === p.id || !p.isAllStockEnough}
+                    title={!p.isAllStockEnough ? 'Stok gudang tidak mencukupi untuk disetujui' : 'Setujui permohonan material'}
+                    className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-md whitespace-nowrap ${
+                      p.isAllStockEnough
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/30 cursor-pointer active:scale-95 disabled:opacity-50'
+                        : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-70'
+                    }`}
                   >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{processingId === p.id ? 'Memproses...' : 'Setujui'}</span>
+                    {p.isAllStockEnough ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{processingId === p.id ? 'Memproses...' : 'Setujui'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                        <span>Stok Kurang</span>
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"

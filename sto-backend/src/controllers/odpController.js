@@ -1,81 +1,94 @@
 const supabase = require('../config/supabaseClient');
 const { successResponse, errorResponse } = require('../utils/responseHelper');
 
-// Data awal ODP Jaringan Fiber Optic STO Payakumbuh (In-Memory Fallback Cache)
-let memoryOdpList = [
-  {
-    id: 1,
-    kode_odp: "ODP-PYK-FA/001",
-    nama_lokasi: "Jl. Soekarno Hatta No. 14, Koto Nan IV (Depan STO)",
-    latitude: -0.2285,
-    longitude: 100.6335,
-    kapasitas_port: 8,
-    port_terpakai: 6,
-    redaman_dbm: -17.80,
-    status: "Tersedia",
-    keterangan: "Distribusi feeder utama jalur STO - Kantor Pemerintahan"
-  },
-  {
-    id: 2,
-    kode_odp: "ODP-PYK-FA/002",
-    nama_lokasi: "Balai Nan Duo, Payakumbuh Barat (Tiang FO 04)",
-    latitude: -0.2310,
-    longitude: 100.6355,
-    kapasitas_port: 8,
-    port_terpakai: 8,
-    redaman_dbm: -19.40,
-    status: "Penuh",
-    keterangan: "Kawasan pemukiman padat penduduk - Port penuh terisi pelanggan"
-  },
-  {
-    id: 3,
-    kode_odp: "ODP-PYK-FA/003",
-    nama_lokasi: "Jl. Jenderal Sudirman, Labuh Basilang (Kawasan Ruko)",
-    latitude: -0.2245,
-    longitude: 100.6380,
-    kapasitas_port: 16,
-    port_terpakai: 11,
-    redaman_dbm: -18.25,
-    status: "Tersedia",
-    keterangan: "Splitter 1:16 melayani pelanggan IndiHome Bisnis dan Cafe"
-  },
-  {
-    id: 4,
-    kode_odp: "ODP-PYK-FA/004",
-    nama_lokasi: "Kawasan Pasar Ibuh, Payakumbuh Barat",
-    latitude: -0.2260,
-    longitude: 100.6362,
-    kapasitas_port: 8,
-    port_terpakai: 5,
-    redaman_dbm: -18.90,
-    status: "Tersedia",
-    keterangan: "Tiang distribusi sentra pertokoan pasar"
-  },
-  {
-    id: 5,
-    kode_odp: "ODP-PYK-FA/005",
-    nama_lokasi: "Simpang Benteng, Payolansek, Payakumbuh",
-    latitude: -0.2215,
-    longitude: 100.6305,
-    kapasitas_port: 8,
-    port_terpakai: 3,
-    redaman_dbm: -17.20,
-    status: "Tersedia",
-    keterangan: "Kondisi redaman sangat bagus, port cadangan memadai"
-  },
-  {
-    id: 6,
-    kode_odp: "ODP-PYK-FA/006",
-    nama_lokasi: "Kelurahan Tiakar, Payakumbuh Timur",
-    latitude: -0.2335,
-    longitude: 100.6410,
-    kapasitas_port: 8,
-    port_terpakai: 7,
-    redaman_dbm: -26.50,
-    status: "Maintenance",
-    keterangan: "Redaman tinggi (> -24 dBm), dijadwalkan splicing ulang adapter ODP"
+const normalizeOdpRow = (o) => {
+  if (!o) return o;
+  const loc = o.alamat || o.nama_lokasi || 'Koto Nan IV Payakumbuh';
+  const kapasitas = parseInt(o.kapasitas_port, 10) || 8;
+  const terpakai = Math.max(0, Math.min(kapasitas, parseInt(o.port_terpakai, 10) || 0));
+  const rawDbm = parseFloat(o.redaman_dbm);
+  const redaman = Number.isFinite(rawDbm) ? rawDbm : -18.5;
+  return {
+    ...o,
+    kode_odp: String(o.kode_odp || '').trim().toUpperCase(),
+    alamat: loc,
+    nama_lokasi: loc,
+    latitude: parseFloat(o.latitude),
+    longitude: parseFloat(o.longitude),
+    kapasitas_port: kapasitas,
+    port_terpakai: terpakai,
+    redaman_dbm: redaman,
+    status: o.status || (terpakai >= kapasitas ? 'Penuh' : (terpakai / kapasitas >= 0.7 ? 'Hampir Penuh' : 'Tersedia')),
+    keterangan: o.keterangan || ''
+  };
+};
+
+/**
+ * Schema-adaptive insert/update untuk tabel 'odp' di Supabase.
+ * Menangani perbedaan nama kolom ('alamat' vs 'nama_lokasi', atau kolom opsional 'redaman_dbm'/'keterangan')
+ * tanpa pernah menelan error database secara diam-diam.
+ */
+async function executeOdpMutation(mode, basePayload, targetId = null) {
+  let payload = { ...basePayload };
+  const triedColumns = new Set();
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    let query;
+    if (mode === 'insert') {
+      query = supabase.from('odp').insert([payload]).select().single();
+    } else {
+      query = supabase.from('odp').update(payload).eq('id', targetId).select().single();
+    }
+
+    const { data, error } = await query;
+    if (!error) {
+      return { data, error: null };
+    }
+
+    const errMsg = String(error.message || '').toLowerCase();
+    const isColumnError =
+      error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      errMsg.includes('column') ||
+      errMsg.includes('schema cache');
+
+    if (!isColumnError) {
+      return { data: null, error };
+    }
+
+    // Jika 'alamat' tidak ada di DB, tukar ke 'nama_lokasi' (dan sebaliknya)
+    if (errMsg.includes('alamat') && 'alamat' in payload && !triedColumns.has('swap_alamat')) {
+      triedColumns.add('swap_alamat');
+      const val = payload.alamat;
+      delete payload.alamat;
+      if (!('nama_lokasi' in payload)) payload.nama_lokasi = val;
+      continue;
+    }
+    if (errMsg.includes('nama_lokasi') && 'nama_lokasi' in payload && !triedColumns.has('swap_nama_lokasi')) {
+      triedColumns.add('swap_nama_lokasi');
+      const val = payload.nama_lokasi;
+      delete payload.nama_lokasi;
+      if (!('alamat' in payload)) payload.alamat = val;
+      continue;
+    }
+
+    // Hapus kolom opsional yang belum ada di tabel Supabase target
+    let stripped = false;
+    for (const optCol of ['redaman_dbm', 'keterangan', 'tipe_aset']) {
+      if (errMsg.includes(optCol) && optCol in payload && !triedColumns.has(`drop_${optCol}`)) {
+        triedColumns.add(`drop_${optCol}`);
+        delete payload[optCol];
+        stripped = true;
+        break;
+      }
+    }
+    if (!stripped) {
+      return { data: null, error };
+    }
   }
-];
+
+  return { data: null, error: { message: 'Gagal menyelaraskan skema tabel ODP Supabase' } };
+}
 
 // 1. Ambil semua data titik ODP (WebGIS Infrastruktur Jaringan)
 exports.getAllOdp = async (req, res) => {
@@ -88,71 +101,94 @@ exports.getAllOdp = async (req, res) => {
     return errorResponse(res, 500, 'Gagal mengambil data titik ODP dari database', error.message);
   }
 
-  // Database Supabase adalah Single Source of Truth.
-  // Jika database kosong ([]), respon tetap berupa array kosong [] apa adanya tanpa fallback ke mock data.
-  const odpList = Array.isArray(data) ? data : [];
-  const mapped = odpList.map(o => ({
-    ...o,
-    nama_lokasi: o.alamat || o.nama_lokasi || 'Koto Nan IV Payakumbuh',
-    alamat: o.alamat || o.nama_lokasi || 'Koto Nan IV Payakumbuh'
-  }));
-
+  const mapped = (Array.isArray(data) ? data : []).map(normalizeOdpRow);
   return successResponse(res, 200, 'Data ODP berhasil diambil dari database Supabase', mapped, { odp: mapped });
 };
 
-// 2. Tambah titik ODP baru (CRUD Create)
+// 2. Tambah titik ODP baru (CRUD Create — Strict Supabase Single Source of Truth)
 exports.createOdp = async (req, res) => {
-  const { kode_odp, nama_lokasi, alamat, latitude, longitude, kapasitas_port, port_terpakai, redaman_dbm, status, keterangan } = req.body;
+  const {
+    kode_odp,
+    nama_lokasi,
+    alamat,
+    latitude,
+    longitude,
+    kapasitas_port,
+    port_terpakai,
+    redaman_dbm,
+    status,
+    keterangan
+  } = req.body;
 
+  const cleanKode = String(kode_odp || '').trim().toUpperCase();
   const loc = String(alamat || nama_lokasi || '').trim();
-  if (!kode_odp || !loc || latitude === undefined || longitude === undefined) {
-    return errorResponse(res, 400, 'Kode ODP, alamat/lokasi, latitude, dan longitude wajib diisi');
+  const parsedLat = parseFloat(String(latitude ?? '').replace(',', '.'));
+  const parsedLng = parseFloat(String(longitude ?? '').replace(',', '.'));
+
+  if (!cleanKode || !loc || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+    return errorResponse(res, 400, 'Kode ODP, alamat/lokasi, latitude, dan longitude valid wajib diisi');
   }
 
-  const parsedLat = parseFloat(latitude);
-  const parsedLng = parseFloat(longitude);
-  const parsedKapasitas = parseInt(kapasitas_port, 10) || 8;
-  const parsedTerpakai = parseInt(port_terpakai, 10) || 0;
-  const parsedRedaman = parseFloat(redaman_dbm) || -18.50;
-  const finalStatus = status || (parsedTerpakai >= parsedKapasitas ? 'Penuh' : 'Tersedia');
+  if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180 || (parsedLat === 0 && parsedLng === 0)) {
+    return errorResponse(res, 400, 'Koordinat GPS latitude/longitude tidak valid');
+  }
+
+  const parsedKapasitas = Math.max(1, parseInt(kapasitas_port, 10) || 8);
+  const parsedTerpakai = Math.max(0, Math.min(parsedKapasitas, parseInt(port_terpakai, 10) || 0));
+  const rawRedaman = parseFloat(String(redaman_dbm ?? '-18.5').replace(',', '.'));
+  const parsedRedaman = Number.isFinite(rawRedaman) ? (rawRedaman > 0 ? -rawRedaman : rawRedaman) : -18.5;
+  const computedStatus = status && ['Tersedia', 'Hampir Penuh', 'Penuh', 'Maintenance'].includes(status)
+    ? status
+    : (parsedTerpakai >= parsedKapasitas ? 'Penuh' : parsedTerpakai / parsedKapasitas >= 0.7 ? 'Hampir Penuh' : 'Tersedia');
+
+  // Cek duplikat kode_odp sebelum insert
+  const { data: dupCheck } = await supabase
+    .from('odp')
+    .select('id, kode_odp')
+    .ilike('kode_odp', cleanKode)
+    .maybeSingle();
+
+  if (dupCheck) {
+    return errorResponse(res, 409, `Kode ODP '${cleanKode}' sudah terdaftar di database WebGIS!`);
+  }
 
   const supabasePayload = {
-    kode_odp: String(kode_odp).trim().toUpperCase(),
+    kode_odp: cleanKode,
     alamat: loc,
-    latitude: parsedLat,
-    longitude: parsedLng,
+    latitude: Number(parsedLat.toFixed(6)),
+    longitude: Number(parsedLng.toFixed(6)),
     kapasitas_port: parsedKapasitas,
     port_terpakai: parsedTerpakai,
-    status: finalStatus
+    redaman_dbm: Number(parsedRedaman.toFixed(2)),
+    status: computedStatus,
+    keterangan: String(keterangan || '').trim() || 'Titik distribusi ODP jaringan'
   };
 
-  let newOdp = {
-    ...supabasePayload,
-    id: memoryOdpList.length > 0 ? Math.max(...memoryOdpList.map(o => Number(o.id) || 0)) + 1 : 1,
-    nama_lokasi: loc,
-    redaman_dbm: parsedRedaman,
-    keterangan: keterangan || 'Titik distribusi ODP baru'
-  };
+  const { data, error } = await executeOdpMutation('insert', supabasePayload);
 
-  // Simpan ke Supabase odp table
-  try {
-    const { data, error } = await supabase.from('odp').insert([supabasePayload]).select().single();
-    if (!error && data) {
-      newOdp = {
-        ...newOdp,
-        ...data,
-        nama_lokasi: data.alamat || loc
-      };
-    }
-  } catch (err) {
-    console.warn('[createOdp] Supabase insert notice:', err.message);
+  if (error || !data) {
+    return errorResponse(
+      res,
+      error?.code === '23505' ? 409 : 500,
+      error?.code === '23505'
+        ? `Kode ODP '${cleanKode}' sudah ada di database`
+        : `Gagal menyimpan titik ODP ke Supabase: ${error?.message || 'Error database'}`,
+      error?.message
+    );
   }
 
-  memoryOdpList = [newOdp, ...memoryOdpList];
-  return successResponse(res, 201, 'Titik ODP berhasil didaftarkan ke WebGIS', newOdp, { odp: newOdp });
+  const savedOdp = normalizeOdpRow({
+    ...data,
+    alamat: data.alamat || data.nama_lokasi || loc,
+    nama_lokasi: data.nama_lokasi || data.alamat || loc,
+    redaman_dbm: data.redaman_dbm ?? parsedRedaman,
+    keterangan: data.keterangan ?? supabasePayload.keterangan
+  });
+
+  return successResponse(res, 201, `Titik ODP '${savedOdp.kode_odp}' berhasil disimpan permanen ke Supabase`, savedOdp, { odp: savedOdp });
 };
 
-// 3. Update data ODP (CRUD Update)
+// 3. Update data ODP (CRUD Update — Strict ID Validation & Supabase Persistence)
 exports.updateOdp = async (req, res) => {
   const { id } = req.params;
   const parsedId = parseInt(id, 10);
@@ -161,49 +197,113 @@ exports.updateOdp = async (req, res) => {
     return errorResponse(res, 400, 'ID ODP tidak valid');
   }
 
-  const updateFields = { ...req.body };
-  delete updateFields.id;
+  // Pastikan record target benar-benar ada di Supabase sebelum update
+  const { data: existing, error: findErr } = await supabase
+    .from('odp')
+    .select('*')
+    .eq('id', parsedId)
+    .single();
 
-  if (updateFields.latitude !== undefined) updateFields.latitude = parseFloat(updateFields.latitude);
-  if (updateFields.longitude !== undefined) updateFields.longitude = parseFloat(updateFields.longitude);
-  if (updateFields.kapasitas_port !== undefined) updateFields.kapasitas_port = parseInt(updateFields.kapasitas_port, 10);
-  if (updateFields.port_terpakai !== undefined) updateFields.port_terpakai = parseInt(updateFields.port_terpakai, 10);
-  if (updateFields.redaman_dbm !== undefined) updateFields.redaman_dbm = parseFloat(updateFields.redaman_dbm);
-
-  if (updateFields.nama_lokasi && !updateFields.alamat) {
-    updateFields.alamat = updateFields.nama_lokasi;
-  }
-  if (updateFields.alamat && !updateFields.nama_lokasi) {
-    updateFields.nama_lokasi = updateFields.alamat;
+  if (findErr || !existing) {
+    return errorResponse(res, 404, `Titik ODP #${parsedId} tidak ditemukan di database Supabase`);
   }
 
-  // Update di memori
-  const idx = memoryOdpList.findIndex(o => Number(o.id) === parsedId);
-  if (idx >= 0) {
-    memoryOdpList[idx] = { ...memoryOdpList[idx], ...updateFields };
+  const body = req.body || {};
+  const supabaseUpdate = {};
+
+  if (body.kode_odp !== undefined) {
+    const cleanKode = String(body.kode_odp).trim().toUpperCase();
+    if (!cleanKode) return errorResponse(res, 400, 'Kode ODP tidak boleh kosong');
+    // Cek bentrok kode dengan ODP lain
+    const { data: dupKode } = await supabase
+      .from('odp')
+      .select('id')
+      .ilike('kode_odp', cleanKode)
+      .neq('id', parsedId)
+      .maybeSingle();
+    if (dupKode) {
+      return errorResponse(res, 409, `Kode ODP '${cleanKode}' sudah digunakan oleh titik ODP lain (#${dupKode.id})`);
+    }
+    supabaseUpdate.kode_odp = cleanKode;
   }
 
-  // Update ke Supabase
-  try {
-    const supabaseUpdate = {};
-    if (updateFields.kode_odp !== undefined) supabaseUpdate.kode_odp = updateFields.kode_odp;
-    if (updateFields.alamat !== undefined) supabaseUpdate.alamat = updateFields.alamat;
-    if (updateFields.latitude !== undefined) supabaseUpdate.latitude = updateFields.latitude;
-    if (updateFields.longitude !== undefined) supabaseUpdate.longitude = updateFields.longitude;
-    if (updateFields.kapasitas_port !== undefined) supabaseUpdate.kapasitas_port = updateFields.kapasitas_port;
-    if (updateFields.port_terpakai !== undefined) supabaseUpdate.port_terpakai = updateFields.port_terpakai;
-    if (updateFields.status !== undefined) supabaseUpdate.status = updateFields.status;
-
-    await supabase.from('odp').update(supabaseUpdate).eq('id', parsedId);
-  } catch (err) {
-    console.warn('[updateOdp] Supabase update notice:', err.message);
+  const locInput = body.alamat !== undefined ? body.alamat : body.nama_lokasi;
+  if (locInput !== undefined) {
+    const cleanLoc = String(locInput).trim();
+    if (cleanLoc) {
+      if ('alamat' in existing) {
+        supabaseUpdate.alamat = cleanLoc;
+      } else {
+        supabaseUpdate.nama_lokasi = cleanLoc;
+      }
+    }
   }
 
-  const updatedOdp = idx >= 0 ? memoryOdpList[idx] : { id: parsedId, ...updateFields };
-  return successResponse(res, 200, 'Data ODP berhasil diperbarui', updatedOdp, { odp: updatedOdp });
+  if (body.latitude !== undefined) {
+    const pLat = parseFloat(String(body.latitude).replace(',', '.'));
+    if (!Number.isFinite(pLat) || pLat < -90 || pLat > 90) {
+      return errorResponse(res, 400, 'Latitude tidak valid');
+    }
+    supabaseUpdate.latitude = Number(pLat.toFixed(6));
+  }
+
+  if (body.longitude !== undefined) {
+    const pLng = parseFloat(String(body.longitude).replace(',', '.'));
+    if (!Number.isFinite(pLng) || pLng < -180 || pLng > 180) {
+      return errorResponse(res, 400, 'Longitude tidak valid');
+    }
+    supabaseUpdate.longitude = Number(pLng.toFixed(6));
+  }
+
+  const nextCap = body.kapasitas_port !== undefined
+    ? Math.max(1, parseInt(body.kapasitas_port, 10) || 8)
+    : (parseInt(existing.kapasitas_port, 10) || 8);
+  const nextUsed = body.port_terpakai !== undefined
+    ? Math.max(0, Math.min(nextCap, parseInt(body.port_terpakai, 10) || 0))
+    : Math.min(nextCap, parseInt(existing.port_terpakai, 10) || 0);
+
+  if (body.kapasitas_port !== undefined) supabaseUpdate.kapasitas_port = nextCap;
+  if (body.port_terpakai !== undefined) supabaseUpdate.port_terpakai = nextUsed;
+
+  if (body.redaman_dbm !== undefined) {
+    const rawDbm = parseFloat(String(body.redaman_dbm).replace(',', '.'));
+    if (Number.isFinite(rawDbm)) {
+      supabaseUpdate.redaman_dbm = Number((rawDbm > 0 ? -rawDbm : rawDbm).toFixed(2));
+    }
+  }
+
+  if (body.keterangan !== undefined) {
+    supabaseUpdate.keterangan = String(body.keterangan || '').trim();
+  }
+
+  if (body.status !== undefined) {
+    // Sinkronkan status otomatis jika port penuh kecuali Maintenance
+    if (body.status === 'Maintenance') {
+      supabaseUpdate.status = 'Maintenance';
+    } else if (nextUsed >= nextCap) {
+      supabaseUpdate.status = 'Penuh';
+    } else if (nextUsed / nextCap >= 0.7) {
+      supabaseUpdate.status = 'Hampir Penuh';
+    } else {
+      supabaseUpdate.status = body.status || 'Tersedia';
+    }
+  }
+
+  if (Object.keys(supabaseUpdate).length === 0) {
+    return errorResponse(res, 400, 'Tidak ada field ODP valid yang diperbarui');
+  }
+
+  const { data, error } = await executeOdpMutation('update', supabaseUpdate, parsedId);
+
+  if (error || !data) {
+    return errorResponse(res, 500, `Gagal memperbarui data ODP di Supabase: ${error?.message || 'Error database'}`, error?.message);
+  }
+
+  const updatedOdp = normalizeOdpRow(data);
+  return successResponse(res, 200, `Data ODP '${updatedOdp.kode_odp}' berhasil diperbarui di Supabase`, updatedOdp, { odp: updatedOdp });
 };
 
-// 4. Hapus titik ODP (CRUD Delete)
+// 4. Hapus titik ODP (CRUD Delete — Permanen di Supabase + Detach FK tugas.odp_id)
 exports.deleteOdp = async (req, res) => {
   const { id } = req.params;
   const parsedId = parseInt(id, 10);
@@ -212,98 +312,103 @@ exports.deleteOdp = async (req, res) => {
     return errorResponse(res, 400, 'ID ODP tidak valid');
   }
 
-  memoryOdpList = memoryOdpList.filter(o => Number(o.id) !== parsedId);
-
+  // Lepaskan referensi foreign key tugas.odp_id agar delete permanen tidak gagal karena constraint FK
   try {
-    await supabase.from('odp').delete().eq('id', parsedId);
-  } catch (err) {
-    console.warn('[deleteOdp] Supabase delete notice:', err.message);
+    await supabase.from('tugas').update({ odp_id: null }).eq('odp_id', parsedId);
+  } catch (fkErr) {
+    console.warn('[deleteOdp] Detach tugas.odp_id notice:', fkErr.message);
   }
 
-  return successResponse(res, 200, 'Titik ODP berhasil dihapus dari WebGIS');
+  const { data: deletedRows, error } = await supabase
+    .from('odp')
+    .delete()
+    .eq('id', parsedId)
+    .select();
+
+  if (error) {
+    return errorResponse(res, 500, `Gagal menghapus titik ODP dari Supabase: ${error.message}`, error.message);
+  }
+
+  if (!deletedRows || deletedRows.length === 0) {
+    return errorResponse(res, 404, `Titik ODP #${parsedId} tidak ditemukan atau sudah dihapus sebelumnya`);
+  }
+
+  return successResponse(res, 200, 'Titik ODP berhasil dihapus permanen dari database Supabase', deletedRows[0]);
 };
 
-// 5. Internal logic: Tambah 1 port terpakai & evaluasi status warna WebGIS
-exports.incrementPortOdpInternal = async (odpIdOrKode) => {
+// 5. Internal logic: Validasi & Tambah 1 port terpakai pada ODP (Cegah pemakaian ODP penuh!)
+exports.incrementPortOdpInternal = async (odpIdOrKode, { rejectIfFull = false } = {}) => {
   let odp = null;
   const parsedId = parseInt(odpIdOrKode, 10);
 
-  // Ambil data ODP langsung dari Supabase
   try {
     let query = supabase.from('odp').select('*');
-    if (!isNaN(parsedId) && parsedId > 0) {
+    if (!isNaN(parsedId) && parsedId > 0 && /^\d+$/.test(String(odpIdOrKode).trim())) {
       query = query.eq('id', parsedId);
     } else if (typeof odpIdOrKode === 'string' && odpIdOrKode.trim()) {
-      query = query.eq('kode_odp', odpIdOrKode.trim().toUpperCase());
+      query = query.ilike('kode_odp', odpIdOrKode.trim());
     } else {
-      query = query.limit(1);
+      return null;
     }
-    const { data: dbOdp } = await query.single();
+    const { data: dbOdp } = await query.maybeSingle();
     if (dbOdp) odp = dbOdp;
   } catch (err) {
     console.warn('[incrementPortOdpInternal] Supabase find error:', err.message);
   }
 
-  // Fallback in-memory jika belum ditemukan
-  let idx = -1;
   if (!odp) {
-    if (!isNaN(parsedId)) {
-      idx = memoryOdpList.findIndex(o => Number(o.id) === parsedId);
-    }
-    if (idx === -1 && typeof odpIdOrKode === 'string') {
-      idx = memoryOdpList.findIndex(o => o.kode_odp?.toUpperCase() === odpIdOrKode.toUpperCase().trim());
-    }
-    if (idx >= 0) odp = memoryOdpList[idx];
+    return null;
   }
 
-  if (!odp) {
-    return {
-      id: parsedId || 1,
-      kode_odp: odpIdOrKode || 'ODP-PYK-FA/001',
-      kapasitas_port: 8,
-      port_terpakai: 7,
-      status: 'Hampir Penuh'
-    };
+  const kapasitas = parseInt(odp.kapasitas_port, 10) || 8;
+  const currentUsed = parseInt(odp.port_terpakai, 10) || 0;
+
+  if (rejectIfFull && (currentUsed >= kapasitas || odp.status === 'Penuh')) {
+    const fullErr = new Error(`ODP ${odp.kode_odp} sudah PENUH (${currentUsed}/${kapasitas} port terpakai). Pilih ODP lain yang masih memiliki port kosong.`);
+    fullErr.statusCode = 409;
+    throw fullErr;
   }
 
-  const kapasitas = odp.kapasitas_port || 8;
-  const newPortTerpakai = Math.min(kapasitas, (odp.port_terpakai || 0) + 1);
+  const newPortTerpakai = Math.min(kapasitas, currentUsed + 1);
   const ratio = newPortTerpakai / kapasitas;
 
-  // Aturan Ambang Batas: >= 100% Penuh (Merah), >= 70% Hampir Penuh (Kuning), < 70% Tersedia (Hijau)
   let newStatus = 'Tersedia';
-  if (ratio >= 1.0) {
+  if (odp.status === 'Maintenance') {
+    newStatus = 'Maintenance';
+  } else if (ratio >= 1.0) {
     newStatus = 'Penuh';
   } else if (ratio >= 0.7) {
     newStatus = 'Hampir Penuh';
   }
 
-  const updatedOdp = {
-    ...odp,
-    port_terpakai: newPortTerpakai,
-    status: newStatus
-  };
-
-  if (idx >= 0) {
-    memoryOdpList[idx] = updatedOdp;
-  }
-
-  try {
-    await supabase.from('odp').update({
+  const { data: updData, error: updErr } = await supabase
+    .from('odp')
+    .update({
       port_terpakai: newPortTerpakai,
       status: newStatus
-    }).eq('id', updatedOdp.id);
-  } catch (err) {
-    console.warn('[incrementPortOdpInternal] Supabase update notice:', err.message);
+    })
+    .eq('id', odp.id)
+    .select()
+    .single();
+
+  if (updErr) {
+    console.warn('[incrementPortOdpInternal] Supabase update error:', updErr.message);
+    return normalizeOdpRow({ ...odp, port_terpakai: newPortTerpakai, status: newStatus });
   }
 
-  return updatedOdp;
+  return normalizeOdpRow(updData);
 };
 
 // 6. Endpoint PATCH /api/odp/:id/port
 exports.patchPortOdp = async (req, res) => {
   const { id } = req.params;
-  const updatedOdp = await exports.incrementPortOdpInternal(id);
-  return successResponse(res, 200, 'Port ODP berhasil bertambah & status WebGIS ter-update', updatedOdp, { odp: updatedOdp });
+  try {
+    const updatedOdp = await exports.incrementPortOdpInternal(id, { rejectIfFull: true });
+    if (!updatedOdp) {
+      return errorResponse(res, 404, 'Titik ODP tidak ditemukan di database');
+    }
+    return successResponse(res, 200, 'Port ODP berhasil bertambah & status WebGIS ter-update', updatedOdp, { odp: updatedOdp });
+  } catch (err) {
+    return errorResponse(res, err.statusCode || 500, err.message);
+  }
 };
-

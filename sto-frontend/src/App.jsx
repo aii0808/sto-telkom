@@ -4,6 +4,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { AppProvider, useApp } from './context/AppContext';
 import SplashScreen from './components/SplashScreen';
 import Snackbar from './components/Snackbar';
+import SweetAlertModal from './components/SweetAlertModal';
 
 import Login from './pages/Login';
 import DashboardPimpinan from './pages/DashboardPimpinan';
@@ -13,25 +14,17 @@ import AuditReportPage from './pages/AuditReportPage';
 import DetailTiketTelegram from './pages/DetailTiketTelegram';
 import MagicLogin from './pages/MagicLogin';
 
-// Komponen Pelindung Rute
+// Komponen Pelindung Rute (Wajib sesi terverifikasi + memiliki token sesi)
 function ProtectedRoute({ children, allowedRoles }) {
   const { currentUser } = useApp();
-  const sessionUser = typeof window !== 'undefined' ? (() => {
-    try {
-      const s = sessionStorage.getItem('sto_active_user');
-      return s ? JSON.parse(s) : null;
-    } catch { return null; }
-  })() : null;
 
-  const activeUser = currentUser || sessionUser;
-
-  if (!activeUser || !activeUser.role) {
+  if (!currentUser || !currentUser.id || !currentUser.role || !currentUser.token) {
     return <Navigate to="/login" replace />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(activeUser.role)) {
-    if (activeUser.role === 'teknisi') return <Navigate to="/dashboard-teknisi" replace />;
-    if (activeUser.role === 'gudang') return <Navigate to="/dashboard-gudang" replace />;
+  if (allowedRoles && !allowedRoles.includes(currentUser.role)) {
+    if (currentUser.role === 'teknisi') return <Navigate to="/dashboard-teknisi" replace />;
+    if (currentUser.role === 'gudang') return <Navigate to="/dashboard-gudang" replace />;
     return <Navigate to="/dashboard-pimpinan" replace />;
   }
 
@@ -39,7 +32,7 @@ function ProtectedRoute({ children, allowedRoles }) {
 }
 
 function AppContent() {
-  const { notification, setNotification, currentUser } = useApp();
+  const { notification, setNotification, currentUser, confirmDialog, resolveConfirmDialog } = useApp();
   const [showSplash, setShowSplash] = useState(() => {
     try {
       if (window.location.pathname === '/magic-login') return false;
@@ -61,17 +54,13 @@ function AppContent() {
     setShowSplash(true);
   };
 
-  // Evaluasi sesi aktif dari sessionStorage agar saat F5/refresh tetap berada di dashboard aktif
+  // Evaluasi sesi aktif terverifikasi agar saat F5/refresh tetap berada di dashboard aktif
   const getAuthenticatedDashboard = () => {
-    try {
-      const s = sessionStorage.getItem('sto_active_user');
-      const activeUser = currentUser || (s ? JSON.parse(s) : null);
-      if (activeUser && activeUser.role) {
-        if (activeUser.role === 'teknisi') return '/dashboard-teknisi';
-        if (activeUser.role === 'gudang') return '/dashboard-gudang';
-        return '/dashboard-pimpinan';
-      }
-    } catch {}
+    if (currentUser && currentUser.id && currentUser.role && currentUser.token) {
+      if (currentUser.role === 'teknisi') return '/dashboard-teknisi';
+      if (currentUser.role === 'gudang') return '/dashboard-gudang';
+      if (currentUser.role === 'pimpinan') return '/dashboard-pimpinan';
+    }
     return null;
   };
 
@@ -144,6 +133,11 @@ function AppContent() {
       <Snackbar
         notification={notification}
         onClose={() => setNotification(null)}
+      />
+
+      <SweetAlertModal
+        config={confirmDialog}
+        onResolve={resolveConfirmDialog}
       />
     </>
   );
