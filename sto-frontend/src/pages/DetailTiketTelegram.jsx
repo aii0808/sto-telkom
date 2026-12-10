@@ -241,18 +241,20 @@ export default function DetailTiketTelegram() {
 
     setIsSubmittingClose(true);
 
-    await closeTugas(task.id, {
-      redaman_dbm: redamanDbm,
-      sn_ont: snOnt,
-      foto_ont: fotoOnt,
-      tanda_tangan_pelanggan: customerSignature,
-      odp_id: targetOdp.id,
-      odp_kode: targetOdp.kode_odp
-    });
-
-    setIsSubmittingClose(false);
-    setShowClosingModal(false);
-    setShowBastpModal(true);
+    try {
+      await closeTugas(task.id, {
+        redaman_dbm: redamanDbm,
+        sn_ont: snOnt,
+        foto_ont: fotoOnt,
+        tanda_tangan_pelanggan: customerSignature,
+        odp_id: targetOdp?.id || task.odp_id || null,
+        odp_kode: targetOdp?.kode_odp || task.odp_kode || null
+      });
+      setShowClosingModal(false);
+      setShowBastpModal(true);
+    } finally {
+      setIsSubmittingClose(false);
+    }
   };
 
   if (isAuthChecking) {
@@ -312,9 +314,11 @@ export default function DetailTiketTelegram() {
     ? (users.find(u => Number(u.id) === Number(task.teknisi_id))?.nama_lengkap || `Teknisi #${task.teknisi_id}`)
     : null;
 
-  // Indikator Rasio ODP
-  const ratio = (targetOdp.port_terpakai || 0) / (targetOdp.kapasitas_port || 8);
-  const odpColorClass = ratio >= 1.0
+  // Indikator Rasio ODP (aman saat tiket belum terhubung ke ODP)
+  const ratio = targetOdp ? (targetOdp.port_terpakai || 0) / (targetOdp.kapasitas_port || 8) : 0;
+  const odpColorClass = !targetOdp
+    ? 'bg-slate-500/20 text-slate-400 border-slate-500/30'
+    : ratio >= 1.0
     ? 'bg-rose-500/20 text-rose-400 border-rose-500/30'
     : ratio >= 0.7
     ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
@@ -437,11 +441,11 @@ export default function DetailTiketTelegram() {
                   <span>Acuan Titik ODP:</span>
                 </span>
                 <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${odpColorClass}`}>
-                  {targetOdp.status} ({targetOdp.port_terpakai}/{targetOdp.kapasitas_port})
+                  {targetOdp ? `${targetOdp.status} (${targetOdp.port_terpakai || 0}/${targetOdp.kapasitas_port || 8})` : 'Belum Ditentukan'}
                 </span>
               </div>
-              <div className="font-mono font-bold text-amber-400">{targetOdp.kode_odp}</div>
-              <div className="text-[11px] text-slate-400 truncate">{targetOdp.nama_lokasi}</div>
+              <div className="font-mono font-bold text-amber-400">{targetOdp?.kode_odp || task.odp_kode || '-'}</div>
+              <div className="text-[11px] text-slate-400 truncate">{targetOdp?.nama_lokasi || targetOdp?.alamat || '-'}</div>
             </div>
           </div>
         </div>
@@ -715,10 +719,10 @@ export default function DetailTiketTelegram() {
                 <span>Pekerjaan Telah Tuntas & Dokumen BASTP Resmi Diterbitkan!</span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div>Redaman OPM: <strong>{task.redaman_dbm || -18.5} dBm (PASS QC)</strong></div>
-                <div>Status ONT: <strong className="text-purple-400">Active (Di Pelanggan)</strong></div>
-                <div>Port ODP Terpakai: <strong>{targetOdp.port_terpakai}/{targetOdp.kapasitas_port} Port</strong></div>
-                <div>Status WebGIS: <strong className="text-amber-400">{targetOdp.status}</strong></div>
+                <div>Redaman OPM: <strong>{task.redaman_dbm ? `${task.redaman_dbm} dBm` : '-'}</strong></div>
+                <div>Status ONT: <strong className="text-purple-400">Terpasang</strong></div>
+                <div>Port ODP: <strong>{targetOdp ? `${targetOdp.port_terpakai || 0}/${targetOdp.kapasitas_port || 8} Port` : '-'}</strong></div>
+                <div>Status ODP: <strong className="text-amber-400">{targetOdp?.status || '-'}</strong></div>
               </div>
               <button
                 type="button"
@@ -731,16 +735,6 @@ export default function DetailTiketTelegram() {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className={`p-3 rounded-2xl text-xs space-y-1 ${isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-100 border-slate-200'} border`}>
-                <div className="font-bold text-slate-300">Eksekusi Transaksi Database Berantai saat Closing:</div>
-                <ul className="text-[11px] text-slate-400 list-disc list-inside space-y-0.5">
-                  <li>Status tiket diubah menjadi <strong>Closed</strong></li>
-                  <li>Status SN ONT diubah menjadi <strong>Active</strong> di pelanggan</li>
-                  <li>Port terpakai di <strong>{targetOdp.kode_odp}</strong> bertambah 1 dan status warna WebGIS langsung berubah (Kuning/Merah)</li>
-                  <li>Ringkasan BASTP digital dikirim ke Telegram Pimpinan</li>
-                </ul>
-              </div>
-
               <button
                 type="button"
                 onClick={() => setShowClosingModal(true)}
@@ -772,7 +766,7 @@ export default function DetailTiketTelegram() {
                 </span>
                 <div>
                   <h3 className="text-sm font-extrabold">Closing Instalasi & Tanda Tangan Pelanggan</h3>
-                  <p className="text-[10px] text-slate-400">Tiket #{task.id} &bull; ODP: {targetOdp.kode_odp}</p>
+                  <p className="text-[10px] text-slate-400">Tiket #{task.id} &bull; ODP: {targetOdp?.kode_odp || task.odp_kode || '-'}</p>
                 </div>
               </div>
               <button
@@ -921,20 +915,10 @@ export default function DetailTiketTelegram() {
         <ModalBASTP
           task={{
             ...task,
-            status: 'Closed',
-            redaman_dbm: redamanDbm,
-            sn_ont: snOnt,
-            odp_id: targetOdp.kode_odp,
-            bastp: {
-              nomor: `BASTP/TA-PYK/2026/${String(task.id).padStart(4, '0')}`,
-              sn_ont: snOnt,
-              redaman: redamanDbm,
-              odp_id: targetOdp.kode_odp,
-              panjang_kabel: 150,
-              kabel_terpasang: 125,
-              sisa_retur: 25,
-              roset: 1
-            }
+            status: 'Done',
+            redaman_dbm: redamanDbm || task.redaman_dbm || null,
+            sn_ont: snOnt || task.sn_ont || null,
+            odp_id: targetOdp?.kode_odp || task.odp_kode || task.odp_id || null
           }}
           onClose={() => setShowBastpModal(false)}
         />

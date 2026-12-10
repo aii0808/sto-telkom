@@ -365,6 +365,85 @@ GRANT EXECUTE ON FUNCTION public.login_sto_user(TEXT, TEXT) TO anon, authenticat
 GRANT EXECUTE ON FUNCTION public.verify_sto_session(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_sto_magic_token(TEXT) TO anon, authenticated;
 
+-- 3d. Registrasi / Tambah Pegawai Aman (Bcrypt di sisi DB + Otorisasi Token Pimpinan untuk role pimpinan/gudang)
+CREATE OR REPLACE FUNCTION public.create_sto_user(
+  p_session_token TEXT,
+  p_nama_lengkap TEXT,
+  p_email TEXT,
+  p_password TEXT,
+  p_role TEXT DEFAULT 'teknisi',
+  p_status_verifikasi TEXT DEFAULT 'Pending Approval',
+  p_kode_otorisasi TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_clean_nama TEXT := TRIM(COALESCE(p_nama_lengkap, ''));
+  v_clean_email TEXT := LOWER(TRIM(COALESCE(p_email, '')));
+  v_clean_pw TEXT := TRIM(COALESCE(p_password, ''));
+  v_req_role TEXT := LOWER(TRIM(COALESCE(p_role, 'teknisi')));
+  v_caller_role TEXT := NULL;
+  v_final_role TEXT := 'teknisi';
+  v_final_status TEXT := 'Pending Approval';
+  v_hashed_pw TEXT;
+  v_inserted RECORD;
+BEGIN
+  IF v_clean_nama = '' OR v_clean_email = '' OR v_clean_pw = '' THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Nama lengkap, email, dan kata sandi wajib diisi.');
+  END IF;
+  IF LENGTH(v_clean_pw) < 6 THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Kata sandi minimal 6 karakter.');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.users WHERE LOWER(TRIM(email)) = v_clean_email) THEN
+    RETURN jsonb_build_object('success', FALSE, 'message', 'Email ini sudah terdaftar di sistem STO.');
+  END IF;
+
+  -- Cek apakah pemanggil adalah Pimpinan dengan token sesi aktif di auth_tokens
+  IF TRIM(COALESCE(p_session_token, '')) <> '' THEN
+    SELECT LOWER(TRIM(u.role)) INTO v_caller_role
+    FROM public.auth_tokens t
+    JOIN public.users u ON u.id = t.user_id
+    WHERE t.token = TRIM(p_session_token)
+      AND t.expired_at > NOW()
+    LIMIT 1;
+  END IF;
+
+  IF v_caller_role = 'pimpinan' THEN
+    v_final_role := CASE WHEN v_req_role IN ('pimpinan', 'teknisi', 'gudang') THEN v_req_role ELSE 'teknisi' END;
+    v_final_status := CASE WHEN p_status_verifikasi IN ('Verified', 'Pending Approval') THEN p_status_verifikasi ELSE 'Verified' END;
+  ELSE
+    -- Registrasi publik HANYA boleh membuat akun teknisi
+    v_final_role := 'teknisi';
+    v_final_status := CASE WHEN UPPER(TRIM(COALESCE(p_kode_otorisasi, ''))) = 'STO-PYK-2026' THEN 'Verified' ELSE 'Pending Approval' END;
+  END IF;
+
+  v_hashed_pw := crypt(v_clean_pw, gen_salt('bf', 10));
+
+  INSERT INTO public.users (nama_lengkap, email, password, role, status_verifikasi)
+  VALUES (v_clean_nama, v_clean_email, v_hashed_pw, v_final_role, v_final_status)
+  RETURNING id, nama_lengkap, email, role, status_verifikasi, telegram_chat_id, username_telegram
+  INTO v_inserted;
+
+  RETURN jsonb_build_object(
+    'success', TRUE,
+    'user', jsonb_build_object(
+      'id', v_inserted.id,
+      'nama_lengkap', v_inserted.nama_lengkap,
+      'email', v_inserted.email,
+      'role', v_inserted.role,
+      'status_verifikasi', v_inserted.status_verifikasi,
+      'telegram_chat_id', v_inserted.telegram_chat_id,
+      'username_telegram', v_inserted.username_telegram
+    )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.create_sto_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
 -- =========================================================================
 -- 4. AKTIFKAN SUPABASE REALTIME PUBLICATION & INDEX PERFORMA QUERY CEPAT
 -- =========================================================================

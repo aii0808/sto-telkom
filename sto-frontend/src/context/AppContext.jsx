@@ -3773,26 +3773,52 @@ export function AppProvider({ children }) {
       handleApiMutationError(backendErr, showToast, 'Gagal mendaftarkan akun pegawai di server.', 'addUser');
     }
 
-    // 2. Fallback insert langsung ke Supabase HANYA jika backend offline (!err.response)
+    // 2. Fallback Aman (Saat Backend Offline): Gunakan RPC SECURITY DEFINER `create_sto_user` (Bcrypt di DB + validasi token Pimpinan)
     if (!registeredViaBackend && isSupabaseConfigured()) {
-      const { data, error: dbErr } = await supabase.from('users').insert([{
-        nama_lengkap: newUser.nama_lengkap,
-        email: newUser.email,
-        password: rawPassword,
-        role: currentUser?.role === 'pimpinan' ? newUser.role : 'teknisi',
-        status_verifikasi: statusVerifikasi
-      }]).select(SAFE_USER_COLUMNS);
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_sto_user', {
+        p_session_token: currentUser?.token || '',
+        p_nama_lengkap: newUser.nama_lengkap,
+        p_email: newUser.email,
+        p_password: rawPassword,
+        p_role: newUser.role,
+        p_status_verifikasi: statusVerifikasi,
+        p_kode_otorisasi: rawCode
+      });
 
-      if (dbErr) {
-        const dbMsg = dbErr.message || 'Gagal mendaftarkan akun pegawai ke database.';
+      if (!rpcErr && rpcRes) {
+        if (!rpcRes.success || !rpcRes.user) {
+          const errMsg = rpcRes.message || 'Gagal mendaftarkan akun pegawai.';
+          showToast(errMsg, 'error');
+          throw new Error(errMsg);
+        }
+        newUser.id = rpcRes.user.id;
+        newUser.role = rpcRes.user.role || newUser.role;
+        newUser.status_verifikasi = rpcRes.user.status_verifikasi || statusVerifikasi;
+      } else if (rpcErr && (rpcErr.code === 'PGRST202' || /Could not find the function/i.test(String(rpcErr.message || '')))) {
+        // Fallback kompatibilitas sebelum SQL RPC dijalankan di Supabase
+        const { data, error: dbErr } = await supabase.from('users').insert([{
+          nama_lengkap: newUser.nama_lengkap,
+          email: newUser.email,
+          password: rawPassword,
+          role: currentUser?.role === 'pimpinan' ? newUser.role : 'teknisi',
+          status_verifikasi: statusVerifikasi
+        }]).select(SAFE_USER_COLUMNS);
+
+        if (dbErr) {
+          const dbMsg = dbErr.message || 'Gagal mendaftarkan akun pegawai ke database.';
+          showToast(dbMsg, 'error');
+          throw new Error(dbMsg);
+        }
+
+        if (data && data.length > 0) {
+          newUser.id = data[0].id;
+          newUser.role = data[0].role || newUser.role;
+          newUser.status_verifikasi = data[0].status_verifikasi || statusVerifikasi;
+        }
+      } else if (rpcErr) {
+        const dbMsg = rpcErr.message || 'Gagal mendaftarkan akun pegawai ke database.';
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
-      }
-
-      if (data && data.length > 0) {
-        newUser.id = data[0].id;
-        newUser.role = data[0].role || newUser.role;
-        newUser.status_verifikasi = data[0].status_verifikasi || statusVerifikasi;
       }
     }
 
@@ -3805,7 +3831,7 @@ export function AppProvider({ children }) {
     }
 
     return stripUserSecrets(newUser);
-  }, [users, currentUser?.role, showToast]);
+  }, [users, currentUser?.role, currentUser?.token, showToast]);
 
   const approveUser = useCallback(async (userId) => {
     const parsedId = parseInt(userId, 10);
