@@ -1,0 +1,25 @@
+{
+  "name": "STO Telkom Akses Payakumbuh",
+  "short_name": "STO Teknisi",
+  "description": "Portal Operasional Lapangan STO Telkom Akses Payakumbuh",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a0f1d",
+  "theme_color": "#0a0f1d",
+  "icons": [
+    {
+      "src": "/logoTelkom.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/logoTelkom.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
