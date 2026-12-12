@@ -165,19 +165,41 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
     setReleasingId(reqId);
 
     try {
+      const targetReqObj = approvedRequests.find(r => Number(r.id) === Number(reqId));
+      const hasOntRequested = (targetReqObj?.details || []).some(d => {
+        const nm = String(d.item?.nama_barang || '').toLowerCase();
+        return nm.includes('ont') || nm.includes('modem') || nm.includes('zte') || nm.includes('huawei');
+      });
       const isBatch = target?.is_batch || (target?.tugas_ids && target.tugas_ids.length > 1);
 
       if (isBatch && target.tugas_ids && target.tugas_ids.length > 0) {
         const allocations = {};
-        target.tugas_ids.forEach(tid => {
+        const seenBatchSn = new Set();
+        for (const tid of target.tugas_ids) {
           const key = `${reqId}_${tid}`;
           const sn = String(batchSnInputs[key] || '').trim().toUpperCase();
-          const model = batchModelInputs[key] || 'Modem ONT ZTE F670L Dual Band';
+          if (hasOntRequested && !sn) {
+            showToast(`SN ONT wajib dipilih/di-scan untuk Tiket #${tid} sebelum menyerahkan barang!`, 'error');
+            return;
+          }
+          if (sn) {
+            if (seenBatchSn.has(sn)) {
+              showToast(`SN ONT ${sn} terduplikasi di batch ini! Setiap pelanggan wajib memiliki SN berbeda.`, 'error');
+              return;
+            }
+            seenBatchSn.add(sn);
+          }
+          const matchedSerial = availableOntSerials.find(s => String(s.sn || '').toUpperCase() === sn);
+          const model = batchModelInputs[key] || matchedSerial?.model || 'Modem ONT Gudang STO';
           allocations[tid] = { sn, model };
-        });
+        }
         await releaseMaterial(reqId, allocations);
       } else {
         const sn = String(snOntInputs[reqId] || '').trim().toUpperCase() || null;
+        if (hasOntRequested && !sn) {
+          showToast('SN ONT wajib dipilih dari stok Gudang (atau scan barcode fisik) sebelum menyerahkan barang!', 'error');
+          return;
+        }
         await releaseMaterial(reqId, sn);
       }
     } catch (err) {
@@ -317,39 +339,59 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
                 </div>
               </div>
 
-              {/* Input SN ONT (Mendukung Batch Multi-Pelanggan & Tunggal) */}
-              {(req.is_batch || (req.tugas_ids && req.tugas_ids.length > 1)) ? (
-                <div className="p-3.5 rounded-2xl bg-purple-950/20 border border-purple-500/30 space-y-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-purple-400 flex items-center gap-1.5">
-                      <Barcode className="w-4 h-4" />
-                      <span>Alokasi SN ONT per Pelanggan (Gudang Menentukan):</span>
-                    </span>
-                    <span className="text-[10px] text-emerald-400 font-mono bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                      ⚡ Terisi Otomatis Dari Stok Ready
-                    </span>
-                  </div>
-                  <div className="space-y-2">
-                    {(req.tugas_ids || [req.tugas_id]).map((tid) => {
-                      const tsk = tugas.find((t) => Number(t.id) === Number(tid));
-                      const tskCust = parseTaskDetails(tsk);
-                      const key = `${req.id}_${tid}`;
-                      return (
-                        <div key={tid} className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]">
-                            <span className="font-bold text-slate-200">
-                              Tiket #{tid}: {tskCust.name} {tskCust.telp ? `• ${tskCust.telp}` : ''}
-                            </span>
-                            <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                              <MapPin className="w-3 h-3 text-rose-500 shrink-0" />
-                              <span className="truncate max-w-[200px]">{tskCust.address}</span>
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Alokasi SN ONT Gudang (Otomatis dari Stok Terdaftar — Wajib untuk Permohonan ONT) */}
+              {req.details.some(d => d.item?.nama_barang?.toLowerCase().includes('ont') || d.item?.nama_barang?.toLowerCase().includes('modem')) && (
+                (req.is_batch || (req.tugas_ids && req.tugas_ids.length > 1)) ? (
+                  <div className="p-3.5 rounded-2xl bg-purple-950/20 border border-purple-500/30 space-y-3 text-xs">
+                    <div className="flex items-center justify-between flex-wrap gap-1.5">
+                      <span className="font-bold text-purple-400 flex items-center gap-1.5">
+                        <Barcode className="w-4 h-4" />
+                        <span>Alokasi SN ONT per Pelanggan (Wajib):</span>
+                      </span>
+                      <span className="text-[10px] text-emerald-400 font-mono bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                        {availableOntSerials.length > 0 ? `⚡ ${availableOntSerials.length} SN Ready Gudang` : 'Scan / Input SN Fisik'}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {(req.tugas_ids || [req.tugas_id]).map((tid) => {
+                        const tsk = tugas.find((t) => Number(t.id) === Number(tid));
+                        const tskCust = parseTaskDetails(tsk);
+                        const key = `${req.id}_${tid}`;
+                        const currentVal = batchSnInputs[key] || '';
+                        return (
+                          <div key={tid} className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]">
+                              <span className="font-bold text-slate-200">
+                                Tiket #{tid}: {tskCust.name} {tskCust.telp ? `• ${tskCust.telp}` : ''}
+                              </span>
+                              <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                                <MapPin className="w-3 h-3 text-rose-500 shrink-0" />
+                                <span className="truncate max-w-[200px]">{tskCust.address}</span>
+                              </span>
+                            </div>
+                            {availableOntSerials.length > 0 && (
+                              <select
+                                value={availableOntSerials.some(s => s.sn === currentVal) ? currentVal : ''}
+                                onChange={(e) => {
+                                  const pickedSn = e.target.value;
+                                  const found = availableOntSerials.find(s => s.sn === pickedSn);
+                                  setBatchSnInputs(prev => ({ ...prev, [key]: pickedSn }));
+                                  if (found?.model) {
+                                    setBatchModelInputs(prev => ({ ...prev, [key]: found.model }));
+                                  }
+                                }}
+                                className="w-full p-2 rounded-lg border border-purple-500/50 bg-slate-900 text-emerald-300 font-mono text-[11px] cursor-pointer"
+                              >
+                                <option value="">-- Pilih SN ONT dari Stok Gudang ({availableOntSerials.length} ready) --</option>
+                                {availableOntSerials.map(s => (
+                                  <option key={s.sn} value={s.sn}>{s.sn} — {s.model || 'ONT Gudang'}</option>
+                                ))}
+                              </select>
+                            )}
                             <input
                               type="text"
-                              placeholder="Scan Barcode / SN ONT..."
-                              value={batchSnInputs[key] || ''}
+                              placeholder="Scan barcode dus ONT / SN fisik..."
+                              value={currentVal}
                               onChange={(e) =>
                                 setBatchSnInputs((prev) => ({
                                   ...prev,
@@ -358,42 +400,41 @@ export default function TabelPermohonanGudang({ onNavigateToSuratJalan }) {
                               }
                               className="w-full p-2 rounded-lg border border-purple-600/40 bg-slate-900 text-white font-mono text-[11px] uppercase"
                             />
-                            <select
-                              value={batchModelInputs[key] || 'Modem ONT ZTE F670L Dual Band'}
-                              onChange={(e) =>
-                                setBatchModelInputs((prev) => ({
-                                  ...prev,
-                                  [key]: e.target.value,
-                                }))
-                              }
-                              className="p-2 rounded-lg border border-slate-700 bg-slate-900 text-slate-200 text-[11px] cursor-pointer"
-                            >
-                              <option value="Modem ONT ZTE F670L Dual Band">Modem ONT ZTE F670L Dual Band</option>
-                              <option value="Modem ONT Huawei HG8245H5">Modem ONT Huawei HG8245H5</option>
-                              <option value="Modem ONT FiberHome AN5506-04">Modem ONT FiberHome AN5506-04</option>
-                              <option value="STB Android TV IndiHome 4K">STB Android TV IndiHome 4K</option>
-                            </select>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                req.details.some(d => d.item?.nama_barang?.toLowerCase().includes('ont') || d.item?.nama_barang?.toLowerCase().includes('modem')) && (
+                ) : (
                   <div className="p-3 rounded-2xl bg-purple-950/20 border border-purple-500/30 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between flex-wrap gap-1.5">
                       <div className="flex items-center gap-1.5">
                         <Barcode className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <span className="font-bold text-purple-400">Alokasi SN Modem ONT:</span>
+                        <span className="font-bold text-purple-400">Alokasi SN Modem ONT (Wajib):</span>
                       </div>
                       <span className="text-[10px] text-emerald-400 font-mono bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                        ⚡ Terisi Otomatis Dari Stok Ready
+                        {availableOntSerials.length > 0 ? `⚡ ${availableOntSerials.length} SN Ready Gudang` : 'Scan / Input SN Fisik'}
                       </span>
                     </div>
+                    {availableOntSerials.length > 0 && (
+                      <select
+                        value={availableOntSerials.some(s => s.sn === snOntInputs[req.id]) ? snOntInputs[req.id] : ''}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            setSnOntInputs(prev => ({ ...prev, [req.id]: e.target.value }));
+                          }
+                        }}
+                        className="w-full p-2 rounded-xl border border-purple-500/50 bg-slate-950 text-emerald-300 font-mono text-xs cursor-pointer"
+                      >
+                        <option value="">-- Pilih SN ONT dari Stok Gudang ({availableOntSerials.length} ready) --</option>
+                        {availableOntSerials.map(s => (
+                          <option key={s.sn} value={s.sn}>{s.sn} — {s.model || 'ONT Gudang'}</option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       type="text"
-                      placeholder="Scan barcode dus ONT atau ketik SN (misal: ZTEGC8B90112)"
+                      placeholder="Scan barcode dus ONT atau ketik SN fisik..."
                       value={snOntInputs[req.id] || ''}
                       onChange={e => setSnOntInputs(prev => ({ ...prev, [req.id]: e.target.value.toUpperCase() }))}
                       className="w-full p-2.5 rounded-xl border border-purple-600/50 bg-slate-950 text-white font-mono text-xs uppercase"

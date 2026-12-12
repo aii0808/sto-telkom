@@ -755,7 +755,11 @@ exports.closeTugas = async (req, res) => {
   if (redaman !== null && (redaman > 0 || redaman < -45)) {
     return errorResponse(res, 400, `Nilai redaman optik (${redaman} dBm) berada di luar rentang wajar (-45 s.d. 0 dBm).`);
   }
-  const sn = (sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim().toUpperCase() : (existingTugas.sn_ont || '-');
+  // Kunci SN ONT resmi yang sudah dialokasikan Gudang pada tiket (anti input ngasal / overwrite saat closing)
+  const lockedWarehouseSn = (existingTugas.sn_ont && String(existingTugas.sn_ont).trim() && String(existingTugas.sn_ont).trim() !== '-')
+    ? String(existingTugas.sn_ont).trim().toUpperCase()
+    : null;
+  const sn = lockedWarehouseSn || ((sn_ont && String(sn_ont).trim()) ? String(sn_ont).trim().toUpperCase() : '-');
   const cleanPort = (port_odp !== undefined && port_odp !== null && String(port_odp).trim())
     ? String(port_odp).trim().padStart(2, '0')
     : null;

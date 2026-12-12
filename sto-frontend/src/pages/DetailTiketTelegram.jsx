@@ -801,19 +801,18 @@ export default function DetailTiketTelegram() {
                 <p className="text-[10px] text-slate-400 mt-1">Standar QC Telkom Akses: -16.0 s/d -24.0 dBm (Hijau: Aman)</p>
               </div>
 
-              {/* Serial Number ONT */}
+              {/* Serial Number ONT (Otomatis Terkunci dari Alokasi Gudang) */}
               <div>
                 <label className="block font-bold mb-1 text-slate-300">
-                  Serial Number (SN Barcode) ONT Modem Terpasang *
+                  Serial Number (SN) ONT — Otomatis dari Gudang
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={snOnt}
-                  placeholder="Masukkan Serial Number ONT (contoh: ZTEGC8B90112)"
-                  onChange={(e) => setSnOnt(e.target.value)}
-                  className={`w-full p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'} font-mono uppercase font-bold focus:outline-none focus:border-rose-500`}
-                />
+                <div className={`w-full p-2.5 rounded-xl border font-mono uppercase font-bold text-xs ${
+                  (task.assigned_sn_ont || task.sn_ont || snOnt)
+                    ? (isDark ? 'bg-slate-950 border-emerald-500/40 text-emerald-400' : 'bg-emerald-50 border-emerald-300 text-emerald-700')
+                    : (isDark ? 'bg-slate-950 border-slate-700 text-slate-400' : 'bg-slate-100 border-slate-300 text-slate-500')
+                }`}>
+                  {task.assigned_sn_ont || task.sn_ont || snOnt || 'Belum dialokasikan Gudang (Non-ONT)'}
+                </div>
               </div>
 
               {/* Foto Bukti Fisik ONT */}

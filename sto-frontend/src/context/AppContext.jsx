@@ -2549,29 +2549,40 @@ export function AppProvider({ children }) {
         throw releaseErr;
       }
 
-      // Persistensikan SN ONT yang dialokasikan gudang langsung ke setiap tiket tugas & ont_serials di Supabase
+      // Persistensikan SN ONT yang dialokasikan gudang ke permohonan.sn_allocations, tugas.sn_ont & ont_serials di Supabase
+      const persistedAllocations = { ...allocations };
       for (const tid of targetTugasIds) {
         const alloc = allocations[tid];
         const allocatedSn = (typeof alloc === 'object' ? alloc?.sn : alloc) || defaultSn;
         if (allocatedSn) {
           const cleanSn = String(allocatedSn).trim().toUpperCase();
+          const allocModel = (typeof alloc === 'object' ? alloc?.model : null) || 'Modem ONT Gudang STO';
+          persistedAllocations[tid] = { sn: cleanSn, model: allocModel };
           await supabase.from('tugas').update({ sn_ont: cleanSn }).eq('id', tid);
           try {
             const taskObj = tugas.find(t => Number(t.id) === Number(tid));
             await supabase
               .from('ont_serials')
-              .update({
+              .upsert([{
+                sn: cleanSn,
+                model: allocModel,
                 status: 'Di Perjalanan',
+                lokasi: taskObj?.lokasi || 'Dalam Perjalanan Teknisi',
                 tugas_id: tid,
                 pelanggan: taskObj?.pelanggan_nama || 'Pelanggan STO',
                 updated_at: new Date().toISOString()
-              })
-              .eq('sn', cleanSn);
+              }], { onConflict: 'sn' });
           } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
         }
       }
 
-      return commitReleaseState(lockedRows[0], updatedBarangList);
+      if (Object.keys(persistedAllocations).length > 0) {
+        try {
+          await supabase.from('permohonan').update({ sn_allocations: persistedAllocations }).eq('id', parsedId);
+        } catch { /* abaikan jika kolom sn_allocations belum ada */ }
+      }
+
+      return commitReleaseState({ ...lockedRows[0], sn_allocations: persistedAllocations }, updatedBarangList);
     }
 
     return commitReleaseState(null, null);

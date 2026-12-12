@@ -30,7 +30,8 @@ import {
   Radio,
   FileText,
   Loader2,
-  Sparkles
+  Sparkles,
+  Lock
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
@@ -192,14 +193,16 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   }, [matchedOdp?.id, occupiedPortsSet, portOptions, portOdp, isPsbJob]);
 
   const [redamanDbm, setRedamanDbm] = useState(task?.redaman_dbm || '-18.5');
-  const [snOnt, setSnOnt] = useState(() => warehouseAllocatedSn);
+  const [snOnt, setSnOnt] = useState(() => warehouseAllocatedSn || warehouseSerialOptions[0]?.sn || '');
 
-  // Sinkronisasi otomatis SN ONT dari gudang bila data gudang baru tiba via realtime
+  // Kunci otomatis SN ONT sesuai alokasi resmi Gudang (tidak bisa diubah ke teks asal)
   useEffect(() => {
-    if (!snOnt && warehouseAllocatedSn) {
+    if (warehouseAllocatedSn && snOnt !== warehouseAllocatedSn) {
       setSnOnt(warehouseAllocatedSn);
+    } else if (!snOnt && warehouseSerialOptions.length > 0) {
+      setSnOnt(warehouseSerialOptions[0].sn);
     }
-  }, [warehouseAllocatedSn, snOnt]);
+  }, [warehouseAllocatedSn, warehouseSerialOptions, snOnt]);
 
   const [pelangganNama, setPelangganNama] = useState(() => extractCustomerName(task));
   const [catatan, setCatatan] = useState(() => buildDefaultClosingNote(task?.redaman_dbm || '-18.5'));
@@ -453,12 +456,24 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
       return;
     }
 
-    // Validasi 2: Pastikan SN ONT terisi jika mengambil perangkat ONT/Modem
+    // Validasi 2: Jika permohonan mengambil perangkat ONT/Modem, SN WAJIB berasal dari alokasi/stok resmi Gudang (anti input ngasal!)
     const hasOntItem = materialList.some(m => /ont|modem/i.test(m.nama_barang || ''));
-    if (hasOntItem && !String(snOnt || '').trim()) {
-      showToast('Serial Number (SN) Modem ONT wajib diisi sesuai perangkat yang diambil dari gudang!', 'warning');
-      setActiveStep(1);
-      return;
+    const allowedSnSet = new Set([
+      ...(warehouseAllocatedSn ? [warehouseAllocatedSn] : []),
+      ...warehouseSerialOptions.map(o => o.sn)
+    ]);
+    const cleanSn = String(warehouseAllocatedSn || snOnt || '').trim().toUpperCase();
+    if (hasOntItem) {
+      if (!cleanSn) {
+        showToast('SN ONT belum dialokasikan dari Gudang! Pastikan permohonan ONT sudah disetujui & dirilis Gudang.', 'error');
+        setActiveStep(1);
+        return;
+      }
+      if (!allowedSnSet.has(cleanSn)) {
+        showToast(`SN ONT "${cleanSn}" tidak terdaftar pada alokasi resmi Gudang STO!`, 'error');
+        setActiveStep(1);
+        return;
+      }
     }
 
     // Validasi 3: Jika ada material berlebih, pastikan rincian/jumlah sisa dicatat
@@ -510,7 +525,7 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
       odp_kode: displayOdpKode,
       port_odp: portOdp,
       redaman_dbm: redamanDbm,
-      sn_ont: String(snOnt || '').trim().toUpperCase(),
+      sn_ont: hasOntItem ? cleanSn : (warehouseAllocatedSn || ''),
       pelanggan_nama: pelangganNama,
       retur_ke_gudang: adaKelebihanMaterial && konfirmasiRetur,
       kelebihan_material: {
@@ -728,60 +743,78 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                 </p>
               </div>
 
-              {/* Serial Number ONT (Otomatis dari Alokasi SN ONT Gudang) */}
-              <div className={`p-4 rounded-2xl border space-y-3 ${
-                isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-              }`}>
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="font-bold text-slate-400 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
-                    <Barcode className="w-3.5 h-3.5 text-purple-400" />
-                    <span>Serial Number (SN Barcode ONT / Modem Pelanggan):</span>
-                  </span>
-                  {warehouseAllocatedSn ? (
-                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                      ✓ Otomatis dari SN Gudang
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                      Pilih / Input SN Fisik
-                    </span>
-                  )}
-                </div>
+              {/* Serial Number ONT (Otomatis & Terkunci dari Alokasi Gudang — Anti Input Asal) */}
+              {(() => {
+                const needsOnt = materialList.some(m => /ont|modem/i.test(m.nama_barang || ''));
+                return (
+                  <div className={`p-4 rounded-2xl border space-y-2.5 ${
+                    isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="font-bold text-slate-400 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                        <Barcode className="w-3.5 h-3.5 text-purple-400" />
+                        <span>Serial Number ONT (Alokasi Gudang)</span>
+                      </span>
+                      {warehouseAllocatedSn ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                          <Lock className="w-3 h-3" /> Otomatis Terkunci
+                        </span>
+                      ) : needsOnt && warehouseSerialOptions.length > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                          Pilih SN Resmi Gudang
+                        </span>
+                      ) : needsOnt ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30">
+                          Belum Dialokasikan Gudang
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-500/15 text-slate-400 border border-slate-500/30">
+                          Non-ONT
+                        </span>
+                      )}
+                    </div>
 
-                {warehouseSerialOptions.length > 0 && (
-                  <select
-                    value={warehouseSerialOptions.some(opt => opt.sn === snOnt) ? snOnt : ''}
-                    onChange={(e) => {
-                      if (e.target.value) setSnOnt(e.target.value);
-                    }}
-                    className={`w-full p-2 rounded-xl border font-mono text-xs outline-none cursor-pointer ${
-                      isDark ? 'bg-slate-900 border-purple-500/40 text-purple-300' : 'bg-white border-purple-300 text-purple-700'
-                    }`}
-                  >
-                    <option value="">-- Pilih SN ONT Terdaftar dari Stok Gudang ({warehouseSerialOptions.length} unit) --</option>
-                    {warehouseSerialOptions.map(opt => (
-                      <option key={opt.sn} value={opt.sn}>
-                        {opt.sn} — {opt.model} {opt.isAllocated ? '(Dialokasikan untuk Tiket Ini)' : '(Ready Gudang)'}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={snOnt}
-                    onChange={(e) => setSnOnt(e.target.value.toUpperCase())}
-                    placeholder="Masukkan / scan SN ONT fisik yang dipasang di pelanggan..."
-                    className={`flex-1 p-2.5 rounded-xl border font-mono font-bold tracking-wider uppercase text-xs outline-none ${
-                      isDark ? 'bg-slate-900 border-slate-700 text-emerald-400' : 'bg-white border-slate-300 text-emerald-600'
-                    }`}
-                  />
-                </div>
-                <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[11px]">
-                  <strong>Binding CPE Pelanggan:</strong> SN ONT otomatis tersinkron dari rilis gudang dan akan terikat permanen ke pelanggan ini pada dokumen BASTP.
-                </div>
-              </div>
+                    {warehouseAllocatedSn ? (
+                      <div className={`flex items-center justify-between gap-2 p-3 rounded-xl border font-mono font-extrabold tracking-wider text-xs ${
+                        isDark ? 'bg-slate-900/90 border-emerald-500/40 text-emerald-400' : 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                      }`}>
+                        <span className="flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>{warehouseAllocatedSn}</span>
+                        </span>
+                        <span className="text-[10px] font-sans font-semibold opacity-80">
+                          {task?.assigned_model_ont || 'ONT Rilis Gudang'}
+                        </span>
+                      </div>
+                    ) : needsOnt && warehouseSerialOptions.length > 0 ? (
+                      <select
+                        value={warehouseSerialOptions.some(opt => opt.sn === snOnt) ? snOnt : ''}
+                        onChange={(e) => setSnOnt(e.target.value)}
+                        className={`w-full p-2.5 rounded-xl border font-mono font-bold text-xs outline-none cursor-pointer ${
+                          isDark ? 'bg-slate-900 border-purple-500/40 text-emerald-400' : 'bg-white border-purple-300 text-emerald-700'
+                        }`}
+                      >
+                        {warehouseSerialOptions.map(opt => (
+                          <option key={opt.sn} value={opt.sn}>
+                            {opt.sn} — {opt.model} {opt.isAllocated ? '(Alokasi Tiket)' : '(Stok Gudang)'}
+                          </option>
+                        ))}
+                      </select>
+                    ) : needsOnt ? (
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] font-semibold flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          SN ONT belum tersedia dari Gudang. Pastikan permohonan ONT sudah dirilis Gudang dengan SN terdaftar agar dapat melakukan closing.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="p-2.5 rounded-xl bg-slate-800/40 border border-slate-700/50 text-slate-400 text-[11px]">
+                        Tiket ini tidak mengajukan perangkat Modem ONT.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end pt-2">
                 <button

@@ -553,11 +553,14 @@ exports.releasePermohonan = async (req, res) => {
   const allocationsBody = (req.body?.allocations && typeof req.body.allocations === 'object') ? req.body.allocations : {};
   const fallbackSn = (req.body?.sn_ont && String(req.body.sn_ont).trim()) ? String(req.body.sn_ont).trim().toUpperCase() : null;
 
+  const persistedAllocations = {};
   for (const tid of targetTugasIds) {
     const rawAlloc = allocationsBody[tid] || allocationsBody[String(tid)];
     const allocatedSn = (typeof rawAlloc === 'object' ? rawAlloc?.sn : rawAlloc) || (targetTugasIds.length === 1 ? fallbackSn : null);
     if (allocatedSn && String(allocatedSn).trim() && String(allocatedSn).trim() !== '-') {
       const cleanSn = String(allocatedSn).trim().toUpperCase();
+      const allocModel = (typeof rawAlloc === 'object' ? rawAlloc?.model : null) || 'Modem ONT Gudang STO';
+      persistedAllocations[tid] = { sn: cleanSn, model: allocModel };
       try {
         await supabase
           .from('tugas')
@@ -565,12 +568,22 @@ exports.releasePermohonan = async (req, res) => {
           .eq('id', tid);
         await supabase
           .from('ont_serials')
-          .update({ status: 'Di Perjalanan', tugas_id: tid, updated_at: new Date().toISOString() })
-          .eq('sn', cleanSn);
+          .upsert([{
+            sn: cleanSn,
+            model: allocModel,
+            status: 'Di Perjalanan',
+            tugas_id: tid,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'sn' });
       } catch (snErr) {
         console.warn(`[releasePermohonan] Gagal simpan sn_ont pada tugas #${tid}:`, snErr.message);
       }
     }
+  }
+  if (Object.keys(persistedAllocations).length > 0) {
+    try {
+      await supabase.from('permohonan').update({ sn_allocations: persistedAllocations }).eq('id', parsedId);
+    } catch { /* abaikan jika kolom belum dimigrasi */ }
   }
 
   const permohonanUpdated = lockedPermohonan;
