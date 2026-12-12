@@ -1,6 +1,7 @@
 // oxlint-disable no-unused-vars react-hooks/exhaustive-deps react/refs
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import ModernSidebar from '../components/ModernSidebar';
 import { TeknisiTopBar, TeknisiBottomNav } from '../components/teknisi/TeknisiMobileNav';
 import RequestBarangModal from '../components/RequestBarangModal';
 import UploadBuktiModal from '../components/UploadBuktiModal';
@@ -328,20 +329,52 @@ export default function DashboardTeknisi() {
       : 'Closing & BASTP';
 
   return (
-    <div className={`min-h-screen flex flex-col ${
+    <div className={`min-h-screen flex flex-col md:flex-row ${
       isDark ? 'bg-[#0a0f1d] text-white' : 'bg-slate-50 text-slate-900'
     } transition-colors duration-300`}>
       
-      {/* Mobile PWA Top App Bar (Khusus Role Teknisi) */}
+      {/* Desktop Left Sidebar (Hanya tampil di layar laptop/desktop >= md) */}
+      <div className="hidden md:block">
+        <ModernSidebar activeTab={activeMenu} onTabChange={handleSetActiveMenu} />
+      </div>
+
+      {/* Mobile PWA Top App Bar (Hanya tampil di layar HP < md) */}
       <TeknisiTopBar
         user={user}
         activeTabTitle={activeTabTitle}
         activeTasksCount={myActiveTasks.length}
       />
 
-      {/* Main Content Area (Mobile PWA Shell — ruang bawah lega agar tidak tertutup Bottom Navbar) */}
-      <main className="flex-1 min-w-0 flex flex-col overflow-y-auto pb-28 sm:pb-32">
-        <div className="p-3.5 sm:p-5 space-y-4 flex-1 max-w-3xl w-full mx-auto">
+      {/* Main Content Area (Responsive: Mobile PWA padding bawah + Desktop sidebar offset) */}
+      <main className={`flex-1 min-w-0 flex flex-col overflow-y-auto pb-24 md:pb-0 ${sidebarCollapsed ? 'md:pl-20' : 'md:pl-72'} transition-all duration-300`}>
+        <div className="p-3.5 sm:p-6 lg:p-8 space-y-5 md:space-y-6 flex-1 max-w-7xl w-full mx-auto">
+
+          {/* Desktop Header Banner (Hanya tampil di desktop >= md; di mobile digantikan TeknisiTopBar) */}
+          <div className={`no-print hidden md:flex p-5 sm:p-6 rounded-3xl border ${
+            isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+          } flex-row items-center justify-between gap-4 transition-colors`}>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-600/20 text-blue-400 border border-blue-500/30">
+                  PORTAL TEKNISI LAPANGAN
+                </span>
+              </div>
+              <h1 className={`text-xl sm:text-2xl font-black mt-1 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                {activeMenu === 'tiket' && 'Dashboard Teknisi'}
+                {activeMenu === 'surat-permohonan' && 'Pengajuan Kebutuhan Material'}
+                {activeMenu === 'cetak-surat' && 'Cetak Surat Permohonan'}
+                {activeMenu === 'status-approval' && 'Pengambilan Material di Gudang'}
+                {activeMenu === 'pengerjaan' && 'Pemasangan & BASTP Digital'}
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="px-3.5 py-2 rounded-2xl bg-blue-600/10 border border-blue-500/30 text-blue-400 font-bold text-xs flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                <span>{myActiveTasks.length} Tiket Aktif</span>
+              </span>
+            </div>
+          </div>
 
           {/* Banner Peringatan Penolakan Permohonan Material oleh Pimpinan */}
           {rejectedRequests.length > 0 && (
@@ -460,8 +493,8 @@ export default function DashboardTeknisi() {
                 </div>
               )}
 
-              {/* Segmented Tabs Mobile PWA (Berjalan / Terbuka / Selesai) */}
-              <div className={`flex items-center p-1 rounded-2xl border shadow-inner ${
+              {/* Segmented Tabs Mobile PWA (< lg; di desktop tampil berurutan penuh) */}
+              <div className={`flex lg:hidden items-center p-1 rounded-2xl border shadow-inner ${
                 isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-slate-200/80 border-slate-300/70'
               }`}>
                 <button
@@ -517,7 +550,7 @@ export default function DashboardTeknisi() {
               </div>
 
               {/* SECTION 1: TIKET SAYA YANG SEDANG BERJALAN (Default Tab 1) */}
-              <div className={`space-y-4 ${mobileTicketTab === 'sedang-dikerjakan' ? 'block' : 'hidden'}`}>
+              <div className={`space-y-4 ${mobileTicketTab === 'sedang-dikerjakan' ? 'block' : 'hidden lg:block'}`}>
                 <div className="hidden md:flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                   <div>
                     <h2 className="text-base font-extrabold flex items-center gap-2">
@@ -814,7 +847,7 @@ export default function DashboardTeknisi() {
               </div>
 
               {/* SECTION 2: BROADCAST TIKET TERBUKA (POOL SIARAN) */}
-              <div className={`space-y-4 ${mobileTicketTab === 'tiket-terbuka' ? 'block' : 'hidden'}`}>
+              <div className={`space-y-4 ${mobileTicketTab === 'tiket-terbuka' ? 'block' : 'hidden lg:block'} lg:pt-4 lg:border-t lg:border-slate-200 dark:lg:border-slate-800`}>
                 <div className="hidden md:flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
                   <div>
                     <h2 className="text-base font-extrabold flex items-center gap-2">
@@ -973,7 +1006,7 @@ export default function DashboardTeknisi() {
 
               {/* SECTION 3: RIWAYAT PEKERJAAN SELESAI */}
               <div className={`space-y-4 ${
-                mobileTicketTab === 'riwayat-selesai' ? 'block' : 'hidden'
+                mobileTicketTab === 'riwayat-selesai' ? 'block' : (myDoneTasks.length > 0 ? 'hidden lg:block' : 'hidden')
               } lg:pt-4 lg:border-t lg:border-slate-200 dark:lg:border-slate-800`}>
                 <div className="hidden md:flex items-center justify-between pb-1">
                   <h2 className="text-base font-extrabold flex items-center gap-2">

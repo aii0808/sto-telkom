@@ -72,7 +72,7 @@ export function TeknisiTopBar({ user, activeTabTitle, activeTasksCount = 0 }) {
   return (
     <>
       <header
-        className={`no-print sticky top-0 z-40 border-b backdrop-blur-xl transition-colors ${
+        className={`no-print md:hidden sticky top-0 z-40 border-b backdrop-blur-xl transition-colors ${
           isDark
             ? 'bg-[#0a0f1d]/90 border-slate-800/80 text-white'
             : 'bg-white/90 border-slate-200 text-slate-900 shadow-xs'
@@ -226,17 +226,16 @@ export function TeknisiBottomNav({
   return (
     <nav
       aria-label="Navigasi Teknisi"
-      className="no-print fixed bottom-0 inset-x-0 z-40 pointer-events-none"
+      className="no-print md:hidden fixed bottom-0 inset-x-0 z-40"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
-      <div className="max-w-xl mx-auto sm:px-4 sm:pb-3 pointer-events-auto">
-        <div
-          className={`grid grid-cols-5 items-center border-t sm:border sm:rounded-3xl backdrop-blur-2xl shadow-2xl transition-colors ${
-            isDark
-              ? 'bg-slate-950/92 border-slate-800/90 shadow-black/70'
-              : 'bg-white/95 border-slate-200/90 shadow-slate-400/30'
-          }`}
-        >
+      <div
+        className={`grid grid-cols-5 items-center border-t backdrop-blur-2xl shadow-2xl transition-colors ${
+          isDark
+            ? 'bg-slate-950/95 border-slate-800/90 shadow-black/70'
+            : 'bg-white/95 border-slate-200/90 shadow-slate-400/30'
+        }`}
+      >
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -290,7 +289,6 @@ export function TeknisiBottomNav({
             );
           })}
         </div>
-      </div>
     </nav>
   );
 }
