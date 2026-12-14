@@ -36,7 +36,7 @@ import { parseTaskDetails, formatWaktuBuat } from '../utils/taskFormatter';
 
 function LaporanAudit({ hideHeader = false }) {
   const { isDark } = useTheme();
-  const { tugas, permohonan, detailPermohonan, barang, users, odp = [] } = useApp();
+  const { currentUser, tugas, permohonan, detailPermohonan, barang, users, odp = [] } = useApp();
 
   const [search, setSearch] = useState('');
   const [selectedBastpTask, setSelectedBastpTask] = useState(null);
@@ -209,9 +209,15 @@ function LaporanAudit({ hideHeader = false }) {
                         {item.jenis_kerja || 'Pekerjaan STO'}
                       </span>
                       {isDone && (
-                        <span className="bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-600/30 text-[10px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 whitespace-nowrap">
-                          ✓ BASTP Terbit
-                        </span>
+                        (item.bastp_approved || item.bastp?.bastp_approved) ? (
+                          <span className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-600/30 text-[10px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 whitespace-nowrap">
+                            ✓ BASTP Disahkan
+                          </span>
+                        ) : (
+                          <span className="bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-600/30 text-[10px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 whitespace-nowrap">
+                            ⏳ Perlu Pengesahan BASTP
+                          </span>
+                        )
                       )}
                       <span className={`text-[10px] sm:text-xs font-semibold px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full uppercase tracking-wider whitespace-nowrap ${
                         isDone
@@ -259,17 +265,25 @@ function LaporanAudit({ hideHeader = false }) {
                     </div>
                   </div>
 
-                  {/* Tombol Lihat BASTP */}
+                  {/* Tombol Lihat / Sahkan BASTP */}
                   {isDone && (
                     <div className="pt-1 shrink-0 self-start sm:self-auto">
                       <button
                         type="button"
                         onClick={() => setSelectedBastpTask(item)}
-                        className="px-3.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40 text-xs font-bold flex items-center gap-1.5 transition-all duration-300 cursor-pointer whitespace-nowrap"
+                        className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all duration-300 cursor-pointer whitespace-nowrap ${
+                          currentUser?.role === 'pimpinan' && !(item.bastp_approved || item.bastp?.bastp_approved)
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500 shadow-sm'
+                            : 'bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-500/40'
+                        }`}
                         title="Buka Dokumen Resmi BASTP"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        <span>Lihat BASTP</span>
+                        <span>
+                          {currentUser?.role === 'pimpinan' && !(item.bastp_approved || item.bastp?.bastp_approved)
+                            ? 'Tinjau & Sahkan BASTP'
+                            : 'Lihat BASTP'}
+                        </span>
                       </button>
                     </div>
                   )}

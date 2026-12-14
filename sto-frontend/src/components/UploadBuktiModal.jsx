@@ -37,6 +37,7 @@ import { useApp } from '../context/AppContext';
 import { useTheme } from '../context/ThemeContext';
 import { compressImage, formatFileSize } from '../utils/imageCompressor';
 import { parseTaskDetails } from '../utils/taskFormatter';
+import DigitalSignaturePad from './DigitalSignaturePad';
 
 const extractCustomerName = (t) => {
   if (!t) return 'Pelanggan Telkom';
@@ -211,6 +212,10 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
   const [fotoSn, setFotoSn] = useState(task?.foto_sn || '');
   const [fotoOpm, setFotoOpm] = useState(task?.foto_opm || '');
   const [fotoRumah, setFotoRumah] = useState(task?.foto_rumah || task?.foto_bukti || '');
+
+  // TANDA TANGAN DIGITAL (CORET LAYAR HP / MOUSE) UNTUK TEKNISI & PELANGGAN
+  const [ttdTeknisi, setTtdTeknisi] = useState(task?.ttd_teknisi || null);
+  const [ttdPelanggan, setTtdPelanggan] = useState(task?.ttd_pelanggan || null);
 
   // State Kelebihan Material (Berdasarkan Tulisan & Foto Riil)
   const [adaKelebihanMaterial, setAdaKelebihanMaterial] = useState(false);
@@ -484,6 +489,18 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
       return;
     }
 
+    // Validasi 4: Pastikan tanda tangan digital Teknisi & Pelanggan sudah dibubuhkan
+    if (!ttdTeknisi) {
+      showToast('Tanda tangan digital Teknisi Pelaksana wajib diisi pada Langkah 3!', 'warning');
+      setActiveStep(3);
+      return;
+    }
+    if (!ttdPelanggan) {
+      showToast('Tanda tangan digital Pelanggan Penerima wajib diisi pada Langkah 3!', 'warning');
+      setActiveStep(3);
+      return;
+    }
+
     setSubmitting(true);
 
     // Rekonsiliasi Realistis: Jika teknisi memilih TIDAK ADA material berlebih,
@@ -520,6 +537,8 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
       foto_opm: fotoOpm || '',
       foto_rumah: fotoRumah || '',
       foto_sisa: adaKelebihanMaterial ? (fotoKelebihan || null) : null,
+      ttd_teknisi: ttdTeknisi || null,
+      ttd_pelanggan: ttdPelanggan || null,
       catatan,
       odp_id: matchedOdp?.id || odpId,
       odp_kode: displayOdpKode,
@@ -1256,6 +1275,30 @@ export default function UploadBuktiModal({ tugasId, onClose, onSuccess }) {
                     isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
                   }`}
                 />
+              </div>
+
+              {/* TANDA TANGAN DIGITAL TEKNISI & PELANGGAN (CORET LAYAR HP/MOUSE) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={`p-3 rounded-2xl border ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                  <DigitalSignaturePad
+                    label="Tanda Tangan Teknisi"
+                    placeholder="Coret tanda tangan teknisi di sini..."
+                    onSave={setTtdTeknisi}
+                    isDark={isDark}
+                    heightClass="h-28"
+                    required
+                  />
+                </div>
+                <div className={`p-3 rounded-2xl border ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                  <DigitalSignaturePad
+                    label="Tanda Tangan Pelanggan"
+                    placeholder="Coret tanda tangan pelanggan di sini..."
+                    onSave={setTtdPelanggan}
+                    isDark={isDark}
+                    heightClass="h-28"
+                    required
+                  />
+                </div>
               </div>
 
               {/* Ringkasan BASTP */}

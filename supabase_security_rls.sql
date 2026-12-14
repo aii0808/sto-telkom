@@ -33,6 +33,12 @@ ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS catatan_selesai TEXT;
 ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS waktu_selesai TIMESTAMP WITH TIME ZONE;
 ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS reconciliation JSONB;
 ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS kelebihan_material JSONB;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS ttd_teknisi TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS ttd_pelanggan TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS ttd_pimpinan TEXT;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS bastp_approved BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS bastp_approved_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE public.tugas ADD COLUMN IF NOT EXISTS bastp_approved_by VARCHAR(150);
 
 -- 1c. Tabel permohonan (Dukung batch multi-pelanggan & alokasi SN ONT)
 ALTER TABLE public.permohonan ADD COLUMN IF NOT EXISTS tugas_ids BIGINT[];
@@ -45,6 +51,8 @@ ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS alamat TEXT;
 ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS nama_lokasi TEXT;
 ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS redaman_dbm DECIMAL(5, 2) DEFAULT -18.50;
 ALTER TABLE public.odp ADD COLUMN IF NOT EXISTS keterangan TEXT;
+ALTER TABLE public.odp ALTER COLUMN alamat DROP NOT NULL;
+ALTER TABLE public.odp ALTER COLUMN nama_lokasi DROP NOT NULL;
 UPDATE public.odp SET alamat = COALESCE(alamat, nama_lokasi, 'Koto Nan IV Payakumbuh') WHERE alamat IS NULL;
 UPDATE public.odp SET nama_lokasi = COALESCE(nama_lokasi, alamat, 'Koto Nan IV Payakumbuh') WHERE nama_lokasi IS NULL;
 
@@ -75,6 +83,70 @@ CREATE TABLE IF NOT EXISTS public.ont_serials (
     teknisi VARCHAR(150),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- 1g. Tabel pelanggan (Direktori Pelanggan & Aset Terpasang Sinkron 2 Arah dengan Tabel Tugas)
+CREATE TABLE IF NOT EXISTS public.pelanggan (
+    id BIGSERIAL PRIMARY KEY,
+    id_pelanggan VARCHAR(40) UNIQUE NOT NULL,
+    tugas_id BIGINT UNIQUE REFERENCES public.tugas(id) ON DELETE CASCADE,
+    nama VARCHAR(150) NOT NULL,
+    no_telp VARCHAR(50),
+    alamat TEXT NOT NULL,
+    patokan TEXT,
+    latitude DECIMAL(10, 8),
+    longitude DECIMAL(11, 8),
+    odp_id VARCHAR(50),
+    port_odp VARCHAR(20),
+    sn_ont VARCHAR(100),
+    model_ont VARCHAR(150),
+    tanggal_pasang TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    status_langganan VARCHAR(100) DEFAULT 'Aktif Terpasang',
+    foto_rumah TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+ALTER TABLE public.pelanggan ADD COLUMN IF NOT EXISTS tugas_id BIGINT REFERENCES public.tugas(id) ON DELETE CASCADE;
+ALTER TABLE public.pelanggan ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+ALTER TABLE public.pelanggan ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pelanggan_tugas_id ON public.pelanggan (tugas_id) WHERE tugas_id IS NOT NULL;
+
+-- Backfill otomatis: sinkronkan seluruh tiket riil yang sudah ada di tabel tugas ke tabel pelanggan
+INSERT INTO public.pelanggan (
+    id_pelanggan,
+    tugas_id,
+    nama,
+    no_telp,
+    alamat,
+    latitude,
+    longitude,
+    odp_id,
+    port_odp,
+    sn_ont,
+    tanggal_pasang,
+    status_langganan,
+    foto_rumah,
+    updated_at
+)
+SELECT
+    'PLG-PYK-' || LPAD(t.id::TEXT, 4, '0'),
+    t.id,
+    COALESCE(NULLIF(TRIM(SPLIT_PART(t.lokasi, '-', 1)), ''), 'Pelanggan Tiket #' || t.id::TEXT),
+    '-',
+    COALESCE(NULLIF(TRIM(t.lokasi), ''), 'Payakumbuh'),
+    o.latitude,
+    o.longitude,
+    COALESCE(o.kode_odp, CASE WHEN t.odp_id IS NOT NULL THEN 'ODP #' || t.odp_id::TEXT ELSE NULL END),
+    t.port_odp,
+    t.sn_ont,
+    COALESCE(t.waktu_selesai, t.created_at, NOW()),
+    CASE WHEN LOWER(TRIM(COALESCE(t.status, ''))) IN ('done', 'selesai', 'closed') THEN 'Aktif Terpasang' ELSE 'Dalam Proses' END,
+    COALESCE(t.foto_rumah, t.foto_bukti),
+    NOW()
+FROM public.tugas t
+LEFT JOIN public.odp o ON o.id = t.odp_id
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.pelanggan p WHERE p.tugas_id = t.id OR p.id_pelanggan = 'PLG-PYK-' || LPAD(t.id::TEXT, 4, '0')
 );
 
 -- =========================================================================
@@ -152,6 +224,10 @@ CREATE POLICY "users_delete_ops"
 ALTER TABLE public.ont_serials ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "ont_serials_all_ops" ON public.ont_serials;
 CREATE POLICY "ont_serials_all_ops" ON public.ont_serials FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
+
+ALTER TABLE public.pelanggan ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "pelanggan_all_ops" ON public.pelanggan;
+CREATE POLICY "pelanggan_all_ops" ON public.pelanggan FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
 DROP POLICY IF EXISTS "odp_all_ops" ON public.odp;
 CREATE POLICY "odp_all_ops" ON public.odp FOR ALL TO anon, authenticated USING (TRUE) WITH CHECK (TRUE);
 
@@ -451,7 +527,7 @@ DO $$
 DECLARE
   tbl TEXT;
 BEGIN
-  FOREACH tbl IN ARRAY ARRAY['tugas', 'permohonan', 'detail_permohonan', 'barang', 'odp', 'ont_serials'] LOOP
+  FOREACH tbl IN ARRAY ARRAY['tugas', 'permohonan', 'detail_permohonan', 'barang', 'odp', 'ont_serials', 'pelanggan'] LOOP
     BEGIN
       EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
     EXCEPTION WHEN duplicate_object THEN
@@ -475,4 +551,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_tokens_token ON public.auth_tokens (token);
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_expired_at ON public.auth_tokens (expired_at);
 CREATE INDEX IF NOT EXISTS idx_odp_kode ON public.odp (kode_odp);
 CREATE INDEX IF NOT EXISTS idx_ont_serials_status ON public.ont_serials (status);
+CREATE INDEX IF NOT EXISTS idx_pelanggan_odp_id ON public.pelanggan (odp_id);
+CREATE INDEX IF NOT EXISTS idx_pelanggan_sn_ont ON public.pelanggan (sn_ont);
+CREATE INDEX IF NOT EXISTS idx_tugas_bastp_approved ON public.tugas (bastp_approved);
 CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users (LOWER(email));

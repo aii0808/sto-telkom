@@ -449,6 +449,8 @@ export default function WebGISMap({
   const [pinpointCoords, setPinpointCoords] = useState({ lat: null, lng: null });
   const [showPinpointModal, setShowPinpointModal] = useState(false);
   const [isSubmittingOdp, setIsSubmittingOdp] = useState(false);
+  const [isGeocodingPin, setIsGeocodingPin] = useState(false);
+  const [pinpointError, setPinpointError] = useState('');
   const [pinpointForm, setPinpointForm] = useState({
     kode_odp: '',
     alamat: '',
@@ -727,21 +729,78 @@ export default function WebGISMap({
   }, []);
 
   // Helper buka modal manual tanpa klik peta (Selalu format 6 digit desimal bertitik)
+  // Generator kode ODP dijamin unik (mencegah bentrok UNIQUE constraint meski ada ODP yang pernah dihapus)
+  const getNextUniqueOdpCode = useCallback(() => {
+    const existingCodes = new Set(
+      (odp || []).map(o => String(o.kode_odp || '').toUpperCase().trim())
+    );
+    let maxNum = 0;
+    (odp || []).forEach(o => {
+      const m = String(o.kode_odp || '').match(/(\d+)\s*$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+      }
+    });
+    let candidateNum = Math.max(maxNum + 1, (odp || []).length + 1);
+    let candidate = `ODP-PYK-FA/${String(candidateNum).padStart(3, '0')}`;
+    while (existingCodes.has(candidate)) {
+      candidateNum += 1;
+      candidate = `ODP-PYK-FA/${String(candidateNum).padStart(3, '0')}`;
+    }
+    return candidate;
+  }, [odp]);
+
+  // Reverse Geocoding Presisi via OpenStreetMap Nominatim (mendeteksi nama jalan, kelurahan, kecamatan otomatis)
+  const fetchReverseGeocodeAddress = useCallback(async (latNum, lngNum) => {
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return '';
+    setIsGeocodingPin(true);
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(latNum)}&lon=${encodeURIComponent(lngNum)}&zoom=18&addressdetails=1&accept-language=id`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) return '';
+      const data = await res.json();
+      const a = data?.address || {};
+      const parts = [
+        a.road || a.pedestrian || a.footway || a.neighbourhood || a.hamlet || data?.name,
+        a.village || a.suburb || a.city_district,
+        a.town || a.city || a.county || 'Payakumbuh'
+      ]
+        .map(v => String(v || '').trim())
+        .filter(Boolean);
+      const uniqueParts = Array.from(new Set(parts));
+      return uniqueParts.length > 0 ? uniqueParts.join(', ') : (data?.display_name?.split(',').slice(0, 3).join(', ') || '');
+    } catch {
+      return '';
+    } finally {
+      setIsGeocodingPin(false);
+    }
+  }, []);
+
   const handleOpenManualModal = useCallback(() => {
     const rawLat = STO_COORDINATES?.lat || -0.228582;
     const rawLng = STO_COORDINATES?.lng || 100.624482;
-    const safeLat = parseGpsCoord(rawLat, -0.228582).toFixed(6);
-    const safeLng = parseGpsCoord(rawLng, 100.624482).toFixed(6);
+    const safeLat = parseGpsCoord(rawLat, -0.228582);
+    const safeLng = parseGpsCoord(rawLng, 100.624482);
 
     if (tempMarkerRef.current && mapInstanceRef.current) {
       safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
       tempMarkerRef.current = null;
     }
 
-    setPinpointCoords({ lat: safeLat, lng: safeLng });
+    setPinpointError('');
+    setPinpointCoords({ lat: safeLat.toFixed(6), lng: safeLng.toFixed(6) });
     setPinpointForm({
-      kode_odp: `ODP-PYK-FA/${String(odp.length + 1).padStart(3, '0')}`,
-      alamat: 'Jl. Soekarno Hatta, Payakumbuh',
+      kode_odp: getNextUniqueOdpCode(),
+      alamat: '',
       kapasitas_port: 8,
       port_terpakai: 0,
       redaman_dbm: '-18.5',
@@ -749,11 +808,18 @@ export default function WebGISMap({
     });
     setIsPinpointMode(false);
     setShowPinpointModal(true);
-  }, [odp.length, STO_COORDINATES]);
+
+    fetchReverseGeocodeAddress(safeLat, safeLng).then((resolved) => {
+      if (resolved) {
+        setPinpointForm(prev => (!prev.alamat ? { ...prev, alamat: resolved } : prev));
+      }
+    });
+  }, [getNextUniqueOdpCode, fetchReverseGeocodeAddress, STO_COORDINATES]);
 
   // Helper tutup modal pinpoint & bersihkan temporary marker
   const handleClosePinpointModal = useCallback(() => {
     setShowPinpointModal(false);
+    setPinpointError('');
     if (tempMarkerRef.current && mapInstanceRef.current) {
       safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
       tempMarkerRef.current = null;
@@ -841,16 +907,27 @@ export default function WebGISMap({
 
         const tempMarker = L.marker([latFixed, lngFixed], {
           icon: tempIcon,
+          draggable: true,
           zIndexOffset: 1000
+        });
+        tempMarker.on('dragend', () => {
+          const pos = tempMarker.getLatLng();
+          const dLat = Number(pos.lat.toFixed(6));
+          const dLng = Number(pos.lng.toFixed(6));
+          setPinpointCoords({ lat: dLat.toFixed(6), lng: dLng.toFixed(6) });
+          fetchReverseGeocodeAddress(dLat, dLng).then((addr) => {
+            if (addr) setPinpointForm(prev => ({ ...prev, alamat: addr }));
+          });
         });
         safeAddLayer(map, tempMarker);
 
         tempMarkerRef.current = tempMarker;
 
+        setPinpointError('');
         setPinpointCoords({ lat: latFixed.toFixed(6), lng: lngFixed.toFixed(6) });
         setPinpointForm({
-          kode_odp: `ODP-PYK-FA/${String(odp.length + 1).padStart(3, '0')}`,
-          alamat: 'Jl. Soekarno Hatta, Payakumbuh',
+          kode_odp: getNextUniqueOdpCode(),
+          alamat: '',
           kapasitas_port: 8,
           port_terpakai: 0,
           redaman_dbm: '-18.5',
@@ -860,6 +937,15 @@ export default function WebGISMap({
         setIsPinpointMode(false);
         setShowPinpointModal(true);
         if (container) container.style.cursor = '';
+
+        // Otomatis deteksi nama jalan, kelurahan & kecamatan dari koordinat Leaflet yang diklik
+        fetchReverseGeocodeAddress(latFixed, lngFixed).then((resolved) => {
+          if (resolved) {
+            setPinpointForm(prev => (!prev.alamat ? { ...prev, alamat: resolved } : prev));
+          } else {
+            setPinpointForm(prev => (!prev.alamat ? { ...prev, alamat: `Koordinat ${latFixed.toFixed(5)}, ${lngFixed.toFixed(5)} Payakumbuh` } : prev));
+          }
+        });
       };
 
       map.on('click', handleMapPinpointClick);
@@ -870,30 +956,49 @@ export default function WebGISMap({
     } else {
       if (container) container.style.cursor = '';
     }
-  }, [isPinpointMode, odp.length]);
+  }, [isPinpointMode, getNextUniqueOdpCode, fetchReverseGeocodeAddress]);
 
   // Handler simpan ODP baru dari pinpoint / modal
   const handleSavePinpointOdp = async (e) => {
     e.preventDefault();
-    if (!pinpointForm.kode_odp || !pinpointForm.alamat) {
-      showToast('Kode ODP dan Alamat wajib diisi!', 'warning');
+    setPinpointError('');
+    const cleanKode = String(pinpointForm.kode_odp || '').toUpperCase().trim();
+    const cleanAlamat = String(pinpointForm.alamat || '').trim();
+    if (!cleanKode || !cleanAlamat) {
+      const msg = 'Kode ODP dan Nama Wilayah / Alamat wajib diisi!';
+      setPinpointError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+
+    const dupLocal = (odp || []).find(o => String(o.kode_odp || '').toUpperCase().trim() === cleanKode);
+    if (dupLocal) {
+      const msg = `Kode ODP "${cleanKode}" sudah terdaftar di sistem! Gunakan kode unik lain.`;
+      setPinpointError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    const safeLat = parseGpsCoord(pinpointCoords.lat, NaN);
+    const safeLng = parseGpsCoord(pinpointCoords.lng, NaN);
+    if (!isValidCoord(safeLat, safeLng)) {
+      const msg = 'Koordinat Latitude / Longitude tidak valid!';
+      setPinpointError(msg);
+      showToast(msg, 'error');
       return;
     }
 
     setIsSubmittingOdp(true);
     try {
-      const safeLat = parseGpsCoord(pinpointCoords.lat, STO_COORDINATES?.lat || -0.228582);
-      const safeLng = parseGpsCoord(pinpointCoords.lng, STO_COORDINATES?.lng || 100.624482);
-
       const rawDbm = parseFloat(String(pinpointForm.redaman_dbm).replace(',', '.')) || -18.5;
       const safeDbm = rawDbm > 0 ? -rawDbm : rawDbm;
 
       const payload = {
-        kode_odp: pinpointForm.kode_odp.toUpperCase().trim(),
-        alamat: pinpointForm.alamat.trim(),
-        nama_lokasi: pinpointForm.alamat.trim(),
-        latitude: safeLat,
-        longitude: safeLng,
+        kode_odp: cleanKode,
+        alamat: cleanAlamat,
+        nama_lokasi: cleanAlamat,
+        latitude: Number(safeLat.toFixed(6)),
+        longitude: Number(safeLng.toFixed(6)),
         kapasitas_port: parseInt(pinpointForm.kapasitas_port, 10) || 8,
         port_terpakai: parseInt(pinpointForm.port_terpakai, 10) || 0,
         redaman_dbm: Number(safeDbm.toFixed(1)),
@@ -909,8 +1014,9 @@ export default function WebGISMap({
         });
       }
     } catch (err) {
-      // Toast error dari server/database sudah ditampilkan oleh AppContext
-      console.warn('[WebGIS] addOdp error:', err?.message);
+      const errMsg = err?.message || 'Gagal menyimpan titik ODP ke database Supabase.';
+      setPinpointError(errMsg);
+      console.warn('[WebGIS] addOdp error:', errMsg);
     } finally {
       setIsSubmittingOdp(false);
     }
@@ -2163,21 +2269,49 @@ export default function WebGISMap({
               </button>
             </div>
 
-            {/* Banner Koordinat */}
-            <div className="p-3 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between">
+            {/* Banner Koordinat + Tombol GPS Presisi */}
+            <div className="p-3 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
-                  Koordinat Geospasial Peta:
+                  Koordinat Presisi Leaflet (6 Desimal):
                 </span>
                 <span className="font-mono text-xs font-bold text-white">
                   Lat: {pinpointCoords.lat} | Lng: {pinpointCoords.lng}
                 </span>
               </div>
-              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500 text-slate-950 flex items-center gap-1 shadow">
-                <Check className="w-3 h-3" />
-                <span>Tersinkronisasi</span>
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!navigator.geolocation) {
+                    showToast('GPS tidak didukung browser ini.', 'warning');
+                    return;
+                  }
+                  navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                      const gLat = Number(pos.coords.latitude.toFixed(6));
+                      const gLng = Number(pos.coords.longitude.toFixed(6));
+                      updatePinpointCoords({ lat: gLat.toFixed(6), lng: gLng.toFixed(6) });
+                      fetchReverseGeocodeAddress(gLat, gLng).then((addr) => {
+                        if (addr) setPinpointForm(prev => ({ ...prev, alamat: addr }));
+                      });
+                      showToast('Koordinat GPS akurat berhasil diambil!', 'success');
+                    },
+                    () => showToast('Izin GPS ditolak / tidak tersedia.', 'warning'),
+                    { enableHighAccuracy: true, timeout: 8000 }
+                  );
+                }}
+                className="px-2.5 py-1.5 rounded-xl text-[10px] font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center gap-1 shadow cursor-pointer"
+              >
+                <Crosshair className="w-3 h-3" />
+                <span>GPS Saya</span>
+              </button>
             </div>
+
+            {pinpointError && (
+              <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-300 text-xs font-semibold">
+                {pinpointError}
+              </div>
+            )}
 
             <form onSubmit={handleSavePinpointOdp} className="space-y-3.5 text-xs">
               <div>
@@ -2187,23 +2321,50 @@ export default function WebGISMap({
                 <input
                   type="text"
                   required
-                  placeholder="Contoh: ODP-PYK-FA/001"
+                  placeholder="Contoh: ODP-PYK-FA/007"
                   value={pinpointForm.kode_odp}
-                  onChange={(e) => setPinpointForm({ ...pinpointForm, kode_odp: e.target.value })}
+                  onChange={(e) => {
+                    setPinpointError('');
+                    setPinpointForm({ ...pinpointForm, kode_odp: e.target.value });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                  Alamat / Lokasi Tiang ODP <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    Nama Wilayah / Alamat Tiang ODP <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pLat = parseGpsCoord(pinpointCoords.lat, NaN);
+                      const pLng = parseGpsCoord(pinpointCoords.lng, NaN);
+                      if (isValidCoord(pLat, pLng)) {
+                        fetchReverseGeocodeAddress(pLat, pLng).then((addr) => {
+                          if (addr) {
+                            setPinpointForm(prev => ({ ...prev, alamat: addr }));
+                            showToast('Nama wilayah diperbarui dari koordinat peta!', 'success');
+                          }
+                        });
+                      }
+                    }}
+                    disabled={isGeocodingPin}
+                    className="text-[10px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeocodingPin ? 'Mendeteksi wilayah...' : '↻ Deteksi Nama Wilayah'}
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
-                  placeholder="Contoh: Jl. Soekarno Hatta No. 45, Koto Nan IV"
+                  placeholder={isGeocodingPin ? 'Mendeteksi nama jalan & kelurahan...' : 'Jl. / Kelurahan / Kecamatan, Payakumbuh'}
                   value={pinpointForm.alamat}
-                  onChange={(e) => setPinpointForm({ ...pinpointForm, alamat: e.target.value })}
+                  onChange={(e) => {
+                    setPinpointError('');
+                    setPinpointForm({ ...pinpointForm, alamat: e.target.value });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

@@ -1,70 +1,87 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { RotateCcw, Check, PenTool } from 'lucide-react';
 
-export default function DigitalSignaturePad({ onSave, isDark = true }) {
+export default function DigitalSignaturePad({
+  label = 'Tanda Tangan Digital',
+  placeholder = 'Goreskan tanda tangan di sini (jari / stylus / mouse)...',
+  onSave,
+  isDark = true,
+  heightClass = 'h-32',
+  required = false
+}) {
   const canvasRef = useRef(null);
-  const [isDrawing, setIsDrawing] = useState(false);
+  const drawingRef = useRef(false);
   const [hasDrawn, setHasDrawn] = useState(false);
 
-  useEffect(() => {
+  const setupContext = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) return null;
     const ctx = canvas.getContext('2d');
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = isDark ? '#38bdf8' : '#0f172a';
-  }, [isDark]);
+    // Tinta biru-hitam pekat agar hasil cetak A4 BASTP tajam & profesional
+    ctx.strokeStyle = '#0f172a';
+    return ctx;
+  }, []);
 
-  const getCoordinates = (e) => {
+  useEffect(() => {
+    setupContext();
+  }, [setupContext]);
+
+  const getPoint = (e) => {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
-
-    if (e.touches && e.touches.length > 0) {
-      return {
-        x: (e.touches[0].clientX - rect.left) * scaleX,
-        y: (e.touches[0].clientY - rect.top) * scaleY
-      };
-    }
+    const clientX = e.touches && e.touches.length > 0 ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches && e.touches.length > 0 ? e.touches[0].clientY : e.clientY;
     return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY
     };
   };
 
-  const startDrawing = (e) => {
+  const handlePointerDown = (e) => {
     e.preventDefault();
-    const { x, y } = getCoordinates(e);
-    const ctx = canvasRef.current.getContext('2d');
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (e.pointerId !== undefined && canvas.setPointerCapture) {
+      try { canvas.setPointerCapture(e.pointerId); } catch {}
+    }
+    const ctx = setupContext();
+    if (!ctx) return;
+    const { x, y } = getPoint(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
-    setIsDrawing(true);
+    ctx.lineTo(x + 0.1, y + 0.1);
+    ctx.stroke();
+    drawingRef.current = true;
     setHasDrawn(true);
   };
 
-  const draw = (e) => {
-    if (!isDrawing) return;
+  const handlePointerMove = (e) => {
+    if (!drawingRef.current) return;
     e.preventDefault();
-    const { x, y } = getCoordinates(e);
-    const ctx = canvasRef.current.getContext('2d');
+    const ctx = setupContext();
+    if (!ctx) return;
+    const { x, y } = getPoint(e);
     ctx.lineTo(x, y);
     ctx.stroke();
   };
 
-  const stopDrawing = (e) => {
-    if (!isDrawing) return;
-    e.preventDefault();
-    setIsDrawing(false);
-    if (onSave) {
-      const dataUrl = canvasRef.current.toDataURL('image/png');
-      onSave(dataUrl);
+  const finishStroke = (e) => {
+    if (!drawingRef.current) return;
+    if (e && e.preventDefault) e.preventDefault();
+    drawingRef.current = false;
+    if (onSave && canvasRef.current) {
+      onSave(canvasRef.current.toDataURL('image/png'));
     }
   };
 
   const handleClear = () => {
     const canvas = canvasRef.current;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     setHasDrawn(false);
@@ -72,51 +89,50 @@ export default function DigitalSignaturePad({ onSave, isDark = true }) {
   };
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between text-xs">
-        <span className="flex items-center gap-1.5 font-bold text-slate-300">
-          <PenTool className="w-3.5 h-3.5 text-blue-400" />
-          Tanda Tangan Digital Pelanggan (Layar HP/Mouse)
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className={`flex items-center gap-1.5 font-bold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+          <PenTool className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+          <span>{label}{required ? ' *' : ''}</span>
         </span>
-        <button
-          type="button"
-          onClick={handleClear}
-          className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1 transition cursor-pointer"
-        >
-          <RotateCcw className="w-3 h-3" />
-          <span>Hapus</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {hasDrawn && (
+            <span className="text-[10px] text-emerald-500 font-bold flex items-center gap-0.5">
+              <Check className="w-3 h-3" /> Tersimpan
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleClear}
+            className="text-[10px] font-bold text-rose-400 hover:text-rose-300 flex items-center gap-1 px-2 py-0.5 rounded-lg border border-rose-500/30 bg-rose-500/10 transition cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Hapus</span>
+          </button>
+        </div>
       </div>
 
-      <div className={`relative border-2 border-dashed ${isDark ? 'border-slate-700 bg-slate-950/80' : 'border-slate-300 bg-slate-50'} rounded-2xl overflow-hidden touch-none`}>
+      {/* Area tanda tangan selalu terang agar coretan tinta jelas di HP maupun cetak PDF A4 */}
+      <div className={`relative border-2 border-dashed rounded-2xl overflow-hidden bg-white ${
+        hasDrawn ? 'border-emerald-500/70' : isDark ? 'border-slate-600' : 'border-slate-300'
+      }`}>
         <canvas
           ref={canvasRef}
-          width={400}
-          height={160}
-          onMouseDown={startDrawing}
-          onMouseMove={draw}
-          onMouseUp={stopDrawing}
-          onMouseLeave={stopDrawing}
-          onTouchStart={startDrawing}
-          onTouchMove={draw}
-          onTouchEnd={stopDrawing}
-          className="w-full h-36 cursor-crosshair block"
+          width={520}
+          height={180}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishStroke}
+          onPointerCancel={finishStroke}
+          onPointerLeave={finishStroke}
+          style={{ touchAction: 'none' }}
+          className={`w-full ${heightClass} cursor-crosshair block select-none`}
         />
 
         {!hasDrawn && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-slate-500 text-xs italic">
-            Goreskan tanda tangan pelanggan di sini...
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-slate-400 text-[11px] italic px-4 text-center">
+            {placeholder}
           </div>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between text-[10px] text-slate-400">
-        <span>Menandakan persetujuan fisik BASTP digital</span>
-        {hasDrawn && (
-          <span className="text-emerald-400 font-bold flex items-center gap-1">
-            <Check className="w-3 h-3" />
-            Tersimpan
-          </span>
         )}
       </div>
     </div>

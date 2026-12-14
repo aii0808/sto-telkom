@@ -88,7 +88,13 @@ const TUGAS_VALID_COLUMNS = new Set([
   'waktu_selesai',
   'created_at',
   'reconciliation',
-  'kelebihan_material'
+  'kelebihan_material',
+  'ttd_teknisi',
+  'ttd_pelanggan',
+  'ttd_pimpinan',
+  'bastp_approved',
+  'bastp_approved_at',
+  'bastp_approved_by'
 ]);
 
 const AppContext = createContext();
@@ -230,15 +236,8 @@ const saveTugasCreatedAtCache = (tugasId, isoTimestamp) => {
 
 const executeOdpSupabaseMutation = async (mode, payload, targetId = null) => {
   let activePayload = { ...payload };
-  const attempts = [];
-  if (mode === 'insert') {
-    attempts.push(activePayload);
-  } else {
-    attempts.push(activePayload);
-  }
-
   let lastErr = null;
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     let res;
     if (mode === 'insert') {
       res = await supabase.from('odp').insert([activePayload]).select().single();
@@ -248,17 +247,35 @@ const executeOdpSupabaseMutation = async (mode, payload, targetId = null) => {
     if (!res.error) return res;
     lastErr = res.error;
     const msg = String(res.error.message || '');
+    // Tangani not-null constraint jika salah satu dari alamat/nama_lokasi kosong
+    const notNullMatch = msg.match(/null value in column ['"]?([a-zA-Z0-9_]+)['"]?/i);
+    if (notNullMatch) {
+      const reqCol = notNullMatch[1];
+      if (reqCol === 'nama_lokasi' && !activePayload.nama_lokasi) {
+        activePayload = { ...activePayload, nama_lokasi: activePayload.alamat || 'Payakumbuh' };
+        continue;
+      }
+      if (reqCol === 'alamat' && !activePayload.alamat) {
+        activePayload = { ...activePayload, alamat: activePayload.nama_lokasi || 'Payakumbuh' };
+        continue;
+      }
+    }
+
     const missingColMatch =
       msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
       msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
     if (!missingColMatch) break;
     const missingCol = missingColMatch[1];
     if (missingCol === 'alamat' && activePayload.alamat !== undefined) {
-      activePayload = { ...activePayload, nama_lokasi: activePayload.alamat };
-      delete activePayload.alamat;
+      const next = { ...activePayload };
+      if (!next.nama_lokasi) next.nama_lokasi = next.alamat;
+      delete next.alamat;
+      activePayload = next;
     } else if (missingCol === 'nama_lokasi' && activePayload.nama_lokasi !== undefined) {
-      activePayload = { ...activePayload, alamat: activePayload.nama_lokasi };
-      delete activePayload.nama_lokasi;
+      const next = { ...activePayload };
+      if (!next.alamat) next.alamat = next.nama_lokasi;
+      delete next.nama_lokasi;
+      activePayload = next;
     } else if (Object.prototype.hasOwnProperty.call(activePayload, missingCol)) {
       const next = { ...activePayload };
       delete next[missingCol];
@@ -564,13 +581,17 @@ export function AppProvider({ children }) {
     try {
       // Sanitasi foto base64 raksasa agar tidak memicu DOMException QuotaExceededError (URL https tetap utuh)
       const sanitizePhotoField = (val) => (val && val.length > 512 && String(val).startsWith('data:') ? '[FOTO_TERSIMPAN]' : val);
+      const sanitizeSigField = (val) => (val && val.length > 40000 && String(val).startsWith('data:') ? '[TTD_TERSIMPAN]' : val);
       const sanitized = tugas.map(t => ({
         ...t,
         foto_bukti: sanitizePhotoField(t.foto_bukti),
         foto_sn: sanitizePhotoField(t.foto_sn),
         foto_opm: sanitizePhotoField(t.foto_opm),
         foto_rumah: sanitizePhotoField(t.foto_rumah),
-        foto_sisa: sanitizePhotoField(t.foto_sisa)
+        foto_sisa: sanitizePhotoField(t.foto_sisa),
+        ttd_teknisi: sanitizeSigField(t.ttd_teknisi),
+        ttd_pelanggan: sanitizeSigField(t.ttd_pelanggan),
+        ttd_pimpinan: sanitizeSigField(t.ttd_pimpinan)
       }));
       localStorage.setItem('sto_tugas', JSON.stringify(sanitized));
     } catch (err) {
@@ -726,6 +747,12 @@ export function AppProvider({ children }) {
               : (Array.isArray(savedMeta?.reconciliation) ? savedMeta.reconciliation : []);
             const resolvedKelebihan = t.kelebihan_material || savedMeta?.kelebihan_material || null;
             const resolvedCreatedAt = t.created_at || t.waktu_buat || createdAtCache[Number(t.id)] || null;
+            const resolvedTtdTeknisi = t.ttd_teknisi || savedMeta?.ttd_teknisi || null;
+            const resolvedTtdPelanggan = t.ttd_pelanggan || savedMeta?.ttd_pelanggan || null;
+            const resolvedTtdPimpinan = t.ttd_pimpinan || savedMeta?.ttd_pimpinan || null;
+            const resolvedBastpApproved = Boolean(t.bastp_approved ?? savedMeta?.bastp_approved ?? false);
+            const resolvedBastpApprovedAt = t.bastp_approved_at || savedMeta?.bastp_approved_at || null;
+            const resolvedBastpApprovedBy = t.bastp_approved_by || savedMeta?.bastp_approved_by || null;
 
             return {
               ...t,
@@ -742,6 +769,12 @@ export function AppProvider({ children }) {
               foto_opm: t.foto_opm || savedMeta?.foto_opm || null,
               foto_rumah: t.foto_rumah || savedMeta?.foto_rumah || null,
               foto_sisa: t.foto_sisa || resolvedKelebihan?.foto || savedMeta?.foto_sisa || null,
+              ttd_teknisi: resolvedTtdTeknisi,
+              ttd_pelanggan: resolvedTtdPelanggan,
+              ttd_pimpinan: resolvedTtdPimpinan,
+              bastp_approved: resolvedBastpApproved,
+              bastp_approved_at: resolvedBastpApprovedAt,
+              bastp_approved_by: resolvedBastpApprovedBy,
               reconciliation: resolvedReconciliation,
               kelebihan_material: resolvedKelebihan,
               bastp: isTaskDone ? {
@@ -754,6 +787,12 @@ export function AppProvider({ children }) {
                 foto_opm: t.foto_opm || savedMeta?.foto_opm || null,
                 foto_rumah: t.foto_rumah || savedMeta?.foto_rumah || null,
                 foto_sisa: t.foto_sisa || resolvedKelebihan?.foto || savedMeta?.foto_sisa || null,
+                ttd_teknisi: resolvedTtdTeknisi,
+                ttd_pelanggan: resolvedTtdPelanggan,
+                ttd_pimpinan: resolvedTtdPimpinan,
+                bastp_approved: resolvedBastpApproved,
+                bastp_approved_at: resolvedBastpApprovedAt,
+                bastp_approved_by: resolvedBastpApprovedBy,
                 reconciliation: resolvedReconciliation,
                 kelebihan_material: resolvedKelebihan,
                 waktu_closing: formatClosingTimestamp(t.waktu_selesai) || null,
@@ -784,6 +823,11 @@ export function AppProvider({ children }) {
                   oldT.foto_opm === newT.foto_opm &&
                   oldT.foto_rumah === newT.foto_rumah &&
                   oldT.foto_sisa === newT.foto_sisa &&
+                  oldT.ttd_teknisi === newT.ttd_teknisi &&
+                  oldT.ttd_pelanggan === newT.ttd_pelanggan &&
+                  oldT.ttd_pimpinan === newT.ttd_pimpinan &&
+                  Boolean(oldT.bastp_approved) === Boolean(newT.bastp_approved) &&
+                  oldT.bastp_approved_at === newT.bastp_approved_at &&
                   oldT.redaman_dbm === newT.redaman_dbm &&
                   oldT.port_odp === newT.port_odp &&
                   oldT.catatan_selesai === newT.catatan_selesai &&
@@ -1267,6 +1311,9 @@ export function AppProvider({ children }) {
             ...(payload.foto_opm ? { foto_opm: payload.foto_opm } : {}),
             ...(payload.foto_rumah ? { foto_rumah: payload.foto_rumah } : {}),
             ...(payload.foto_sisa ? { foto_sisa: payload.foto_sisa } : {}),
+            ...(payload.ttd_teknisi ? { ttd_teknisi: payload.ttd_teknisi } : {}),
+            ...(payload.ttd_pelanggan ? { ttd_pelanggan: payload.ttd_pelanggan } : {}),
+            bastp_approved: false,
             ...(payload.redaman_dbm !== undefined ? { redaman_dbm: String(payload.redaman_dbm) } : {}),
             ...(payload.port_odp ? { port_odp: payload.port_odp } : {}),
             ...(payload.catatan_selesai ? { catatan_selesai: payload.catatan_selesai } : {}),
@@ -1274,7 +1321,36 @@ export function AppProvider({ children }) {
           } : t));
           const curUser = currentUserRef.current || readSessionUser();
           if (curUser?.role === 'pimpinan') {
-            showToast(`🎉 Tiket #${payload.tugas_id} telah selesai dikerjakan & BASTP diterbitkan!`, 'success');
+            showToast(`🎉 Tiket #${payload.tugas_id} telah selesai dikerjakan! Silakan tinjau & sahkan BASTP.`, 'success');
+          }
+        }
+      })
+      .on('broadcast', { event: 'bastp_approved' }, ({ payload }) => {
+        if (payload && payload.tugas_id) {
+          lastTugasMutationAtRef.current = Date.now();
+          saveBastpMetaEntry(payload.tugas_id, {
+            bastp_approved: true,
+            bastp_approved_at: payload.bastp_approved_at || new Date().toISOString(),
+            bastp_approved_by: payload.bastp_approved_by || 'Pimpinan STO Payakumbuh',
+            ...(payload.ttd_pimpinan ? { ttd_pimpinan: payload.ttd_pimpinan } : {})
+          });
+          setTugas((prev) => prev.map(t => Number(t.id) === Number(payload.tugas_id) ? {
+            ...t,
+            bastp_approved: true,
+            bastp_approved_at: payload.bastp_approved_at || new Date().toISOString(),
+            bastp_approved_by: payload.bastp_approved_by || 'Pimpinan STO Payakumbuh',
+            ...(payload.ttd_pimpinan ? { ttd_pimpinan: payload.ttd_pimpinan } : {}),
+            bastp: t.bastp ? {
+              ...t.bastp,
+              bastp_approved: true,
+              bastp_approved_at: payload.bastp_approved_at || new Date().toISOString(),
+              bastp_approved_by: payload.bastp_approved_by || 'Pimpinan STO Payakumbuh',
+              ...(payload.ttd_pimpinan ? { ttd_pimpinan: payload.ttd_pimpinan } : {})
+            } : t.bastp
+          } : t));
+          const curUser = currentUserRef.current || readSessionUser();
+          if (curUser?.role !== 'pimpinan') {
+            showToast(`✅ BASTP Tiket #${payload.tugas_id} resmi DISAHKAN Pimpinan STO beserta stempel Telkom Akses!`, 'success');
           }
         }
       })
@@ -1669,6 +1745,23 @@ export function AppProvider({ children }) {
             created_at: dbData[0].created_at || createdAtIso,
             waktu_buat: dbData[0].created_at || createdAtIso
           };
+          // Sinkronisasi best-effort ke tabel public.pelanggan di Supabase
+          try {
+            const pId = `PLG-PYK-${String(offlineTask.id).padStart(4, '0')}`;
+            await supabase.from('pelanggan').upsert([{
+              id_pelanggan: pId,
+              tugas_id: Number(offlineTask.id),
+              nama: taskData.pelanggan_nama || 'Pelanggan STO',
+              no_telp: taskData.pelanggan_telp || '-',
+              alamat: taskData.lokasi || '-',
+              patokan: taskData.keterangan || null,
+              latitude: target_lat || null,
+              longitude: target_lng || null,
+              odp_id: odpKode || null,
+              status_langganan: 'Dalam Proses',
+              updated_at: new Date().toISOString()
+            }], { onConflict: 'tugas_id' });
+          } catch { /* abaikan jika tabel pelanggan belum dimigrasi */ }
         } else if (dbErr) {
           console.warn('[createTugas] Supabase direct insert notice:', dbErr.message);
         }
@@ -2625,6 +2718,8 @@ export function AppProvider({ children }) {
     const fotoRumah = isPayloadObject ? (argPhotoOrPayload.foto_rumah || proof || "") : proof;
     const kelebihanMaterial = isPayloadObject ? argPhotoOrPayload.kelebihan_material : null;
     const fotoSisa = kelebihanMaterial?.foto || (isPayloadObject ? argPhotoOrPayload.foto_sisa : null);
+    const ttdTeknisi = isPayloadObject ? (argPhotoOrPayload.ttd_teknisi || null) : null;
+    const ttdPelanggan = isPayloadObject ? (argPhotoOrPayload.ttd_pelanggan || argPhotoOrPayload.tanda_tangan_pelanggan || null) : null;
 
     const userNote = isPayloadObject ? (argPhotoOrPayload.catatan || "") : catatanHasil;
     const odpId = isPayloadObject ? (argPhotoOrPayload.odp_id || matchedTask?.odp_kode || matchedTask?.odp_id || "") : (matchedTask?.odp_kode || matchedTask?.odp_id || "");
@@ -2655,6 +2750,12 @@ export function AppProvider({ children }) {
       foto_opm: fotoOpm,
       foto_rumah: fotoRumah,
       foto_sisa: fotoSisa,
+      ttd_teknisi: ttdTeknisi,
+      ttd_pelanggan: ttdPelanggan,
+      ttd_pimpinan: null,
+      bastp_approved: false,
+      bastp_approved_at: null,
+      bastp_approved_by: null,
       kelebihan_material: kelebihanMaterial,
       reconciliation: reconciliation.map(r => ({
         ...r,
@@ -2672,6 +2773,12 @@ export function AppProvider({ children }) {
       foto_opm: fotoOpm || null,
       foto_rumah: fotoRumah || null,
       foto_sisa: fotoSisa || null,
+      ttd_teknisi: ttdTeknisi || null,
+      ttd_pelanggan: ttdPelanggan || null,
+      ttd_pimpinan: null,
+      bastp_approved: false,
+      bastp_approved_at: null,
+      bastp_approved_by: null,
       sn_ont: snOnt || null,
       redaman_dbm: redamanDbm || null,
       port_odp: portOdp || null,
@@ -2690,6 +2797,8 @@ export function AppProvider({ children }) {
         foto_opm: fotoOpm || null,
         foto_rumah: fotoRumah || null,
         foto_sisa: fotoSisa || null,
+        ttd_teknisi: ttdTeknisi || null,
+        ttd_pelanggan: ttdPelanggan || null,
         catatan_selesai: userNote,
         catatan_teknisi: userNote,
         pelanggan_nama: pelangganNama,
@@ -2725,6 +2834,12 @@ export function AppProvider({ children }) {
           foto_opm: srv.foto_opm || persistedFields.foto_opm,
           foto_rumah: srv.foto_rumah || persistedFields.foto_rumah,
           foto_sisa: srv.foto_sisa ?? persistedFields.foto_sisa,
+          ttd_teknisi: srv.ttd_teknisi || persistedFields.ttd_teknisi,
+          ttd_pelanggan: srv.ttd_pelanggan || persistedFields.ttd_pelanggan,
+          ttd_pimpinan: srv.ttd_pimpinan || null,
+          bastp_approved: Boolean(srv.bastp_approved || false),
+          bastp_approved_at: srv.bastp_approved_at || null,
+          bastp_approved_by: srv.bastp_approved_by || null,
           sn_ont: srv.sn_ont || persistedFields.sn_ont,
           redaman_dbm: (srv.redaman_dbm !== null && srv.redaman_dbm !== undefined) ? String(srv.redaman_dbm) : persistedFields.redaman_dbm,
           port_odp: srv.port_odp || persistedFields.port_odp,
@@ -2773,12 +2888,14 @@ export function AppProvider({ children }) {
 
       const tsFallback = Date.now();
       const fallbackOntOnly = (!fotoRumah && proof) ? proof : null;
-      const [fbSn, fbOpm, fbRumah, fbSisa, fbProof] = await Promise.all([
+      const [fbSn, fbOpm, fbRumah, fbSisa, fbProof, fbTtdTeknisi, fbTtdPelanggan] = await Promise.all([
         fotoSn ? uploadDataUrlToSupabaseBucket(fotoSn, `closing/tugas-${parsedTugasId}-sn-${tsFallback}.jpg`) : Promise.resolve(null),
         fotoOpm ? uploadDataUrlToSupabaseBucket(fotoOpm, `closing/tugas-${parsedTugasId}-opm-${tsFallback}.jpg`) : Promise.resolve(null),
         fotoRumah ? uploadDataUrlToSupabaseBucket(fotoRumah, `closing/tugas-${parsedTugasId}-rumah-${tsFallback}.jpg`) : Promise.resolve(null),
         fotoSisa ? uploadDataUrlToSupabaseBucket(fotoSisa, `closing/tugas-${parsedTugasId}-sisa-${tsFallback}.jpg`) : Promise.resolve(null),
-        fallbackOntOnly ? uploadDataUrlToSupabaseBucket(fallbackOntOnly, `closing/tugas-${parsedTugasId}-bukti-${tsFallback}.jpg`) : Promise.resolve(null)
+        fallbackOntOnly ? uploadDataUrlToSupabaseBucket(fallbackOntOnly, `closing/tugas-${parsedTugasId}-bukti-${tsFallback}.jpg`) : Promise.resolve(null),
+        ttdTeknisi ? uploadDataUrlToSupabaseBucket(ttdTeknisi, `closing/tugas-${parsedTugasId}-ttd-teknisi-${tsFallback}.png`) : Promise.resolve(null),
+        ttdPelanggan ? uploadDataUrlToSupabaseBucket(ttdPelanggan, `closing/tugas-${parsedTugasId}-ttd-pelanggan-${tsFallback}.png`) : Promise.resolve(null)
       ]);
 
       const fbFotoBukti = fbRumah || fbSn || fbOpm || fbProof || null;
@@ -2798,6 +2915,9 @@ export function AppProvider({ children }) {
         foto_opm: fbOpm,
         foto_rumah: fbRumah,
         foto_sisa: fbSisa,
+        ttd_teknisi: fbTtdTeknisi,
+        ttd_pelanggan: fbTtdPelanggan,
+        bastp_approved: false,
         sn_ont: snOnt || null,
         redaman_dbm: parsedRedamanNum,
         port_odp: portOdp || null,
@@ -2837,13 +2957,16 @@ export function AppProvider({ children }) {
       // Schema-adaptive update tugas (otomatis hapus kolom opsional jika belum ditambahkan di Supabase)
       let updateRes = null;
       let updateErr = null;
-      for (let attempt = 0; attempt < 4; attempt += 1) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
         const resUpd = await supabase.from('tugas').update(dbClosingPayload).eq('id', parsedTugasId).select();
         updateRes = resUpd.data;
         updateErr = resUpd.error;
         if (!updateErr) break;
         const msg = String(updateErr.message || '');
-        const colMatch = msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?/i);
+        const colMatch =
+          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+          msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i) ||
+          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?/i);
         if (colMatch && Object.prototype.hasOwnProperty.call(dbClosingPayload, colMatch[1])) {
           const nextP = { ...dbClosingPayload };
           delete nextP[colMatch[1]];
@@ -2897,6 +3020,30 @@ export function AppProvider({ children }) {
         } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
       }
 
+      // Sinkronisasi best-effort data pelanggan terpasang ke tabel public.pelanggan di Supabase
+      try {
+        const pDetails = parseTaskDetails(matchedTask || { pelanggan_nama: pelangganNama, lokasi: lokasiAlamat });
+        const odpCodeVal = matchedOdpObj?.kode_odp || (odpId ? String(odpId) : null);
+        await supabase.from('pelanggan').upsert([{
+          id_pelanggan: `PLG-PYK-${String(parsedTugasId).padStart(4, '0')}`,
+          tugas_id: parsedTugasId,
+          nama: pDetails.name || pelangganNama || `Pelanggan Tiket #${parsedTugasId}`,
+          no_telp: pDetails.telp || pelangganTelp || '-',
+          alamat: pDetails.address || lokasiAlamat || '-',
+          patokan: pDetails.note || null,
+          latitude: matchedOdpObj?.latitude || matchedTask?.target_lat || null,
+          longitude: matchedOdpObj?.longitude || matchedTask?.target_lng || null,
+          odp_id: odpCodeVal,
+          port_odp: portOdp || null,
+          sn_ont: snOnt || null,
+          model_ont: matchedTask?.assigned_model_ont || 'Modem ONT Terpasang',
+          tanggal_pasang: new Date().toISOString().split('T')[0],
+          status_langganan: 'Aktif Terpasang',
+          foto_rumah: fbRumah || fbFotoBukti || null,
+          updated_at: new Date().toISOString()
+        }], { onConflict: 'tugas_id' });
+      } catch { /* abaikan jika tabel pelanggan belum dimigrasi */ }
+
       persistedFields = {
         ...persistedFields,
         foto_bukti: fbFotoBukti,
@@ -2904,6 +3051,9 @@ export function AppProvider({ children }) {
         foto_opm: fbOpm,
         foto_rumah: fbRumah,
         foto_sisa: fbSisa,
+        ttd_teknisi: fbTtdTeknisi || persistedFields.ttd_teknisi,
+        ttd_pelanggan: fbTtdPelanggan || persistedFields.ttd_pelanggan,
+        bastp_approved: false,
         waktu_selesai: formatClosingTimestamp(waktuIso) || formattedDate
       };
     }
@@ -2934,6 +3084,12 @@ export function AppProvider({ children }) {
       foto_opm: persistedFields.foto_opm,
       foto_rumah: persistedFields.foto_rumah,
       foto_sisa: persistedFields.foto_sisa,
+      ttd_teknisi: persistedFields.ttd_teknisi,
+      ttd_pelanggan: persistedFields.ttd_pelanggan,
+      ttd_pimpinan: persistedFields.ttd_pimpinan || null,
+      bastp_approved: Boolean(persistedFields.bastp_approved || false),
+      bastp_approved_at: persistedFields.bastp_approved_at || null,
+      bastp_approved_by: persistedFields.bastp_approved_by || null,
       reconciliation: bastpData.reconciliation,
       kelebihan_material: finalKelebihan
     });
@@ -2983,6 +3139,9 @@ export function AppProvider({ children }) {
       foto_opm: persistedFields.foto_opm,
       foto_rumah: persistedFields.foto_rumah,
       foto_sisa: persistedFields.foto_sisa,
+      ttd_teknisi: persistedFields.ttd_teknisi,
+      ttd_pelanggan: persistedFields.ttd_pelanggan,
+      bastp_approved: false,
       redaman_dbm: persistedFields.redaman_dbm,
       port_odp: persistedFields.port_odp,
       catatan_selesai: persistedFields.catatan_selesai,
@@ -3031,7 +3190,7 @@ export function AppProvider({ children }) {
       localStorage.setItem('sto_ont_serials', JSON.stringify(updatedOnts));
     } catch {}
 
-    showToast(`Tiket #${parsedTugasId} berhasil diselesaikan! BASTP & status stok/ONT telah tersinkronisasi.`, "success");
+    showToast(`Tiket #${parsedTugasId} berhasil diselesaikan! BASTP menunggu pengesahan & stempel Pimpinan STO.`, "success");
     return {
       ...bastpData,
       ...persistedFields,
@@ -3039,6 +3198,109 @@ export function AppProvider({ children }) {
       waktu_closing: persistedFields.waktu_selesai || bastpData.waktu_closing
     };
   }, [tugas, barang, odp, ontSerials, currentUser, broadcastLiveSignal, showToast]);
+
+  // SOP 6.5: Pimpinan mengesahkan BASTP hasil pekerjaan (membubuhkan TTD & Stempel Resmi Telkom Akses)
+  const approveBastp = useCallback(async (tugasId, ttdPimpinanDataUrl = null) => {
+    const parsedId = parseInt(tugasId, 10);
+    if (!parsedId || Number.isNaN(parsedId)) {
+      showToast('ID tiket BASTP tidak valid!', 'error');
+      return null;
+    }
+
+    const approverName = currentUser?.nama_lengkap || 'Pimpinan STO Payakumbuh';
+    const approvedAtIso = new Date().toISOString();
+
+    let backendHandled = false;
+    let resolvedTtdPimpinan = ttdPimpinanDataUrl || null;
+    let resolvedApprovedAt = approvedAtIso;
+    let resolvedApprovedBy = approverName;
+
+    // 1. Jalur Utama: Backend Express API
+    try {
+      const res = await api.patch(`/tugas/${parsedId}/approve-bastp`, {
+        ttd_pimpinan: ttdPimpinanDataUrl || null,
+        approved_by: approverName
+      }, { timeout: 20000 });
+      if (res.data?.success) {
+        backendHandled = true;
+        const srv = res.data?.data?.tugas || res.data?.data || {};
+        resolvedTtdPimpinan = srv.ttd_pimpinan || resolvedTtdPimpinan;
+        resolvedApprovedAt = srv.bastp_approved_at || resolvedApprovedAt;
+        resolvedApprovedBy = srv.bastp_approved_by || resolvedApprovedBy;
+      }
+    } catch (apiErr) {
+      handleApiMutationError(apiErr, showToast, 'Gagal mengesahkan BASTP di server.', 'approveBastp');
+    }
+
+    // 2. Fallback Supabase HANYA jika Backend offline (!err.response)
+    if (!backendHandled && isSupabaseConfigured()) {
+      if (ttdPimpinanDataUrl) {
+        resolvedTtdPimpinan = await uploadDataUrlToSupabaseBucket(
+          ttdPimpinanDataUrl,
+          `closing/tugas-${parsedId}-ttd-pimpinan-${Date.now()}.png`
+        );
+      }
+
+      let dbPayload = {
+        bastp_approved: true,
+        bastp_approved_at: approvedAtIso,
+        bastp_approved_by: approverName,
+        ...(resolvedTtdPimpinan ? { ttd_pimpinan: resolvedTtdPimpinan } : {})
+      };
+
+      let lastErr = null;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const resUpd = await supabase.from('tugas').update(dbPayload).eq('id', parsedId).select();
+        lastErr = resUpd.error;
+        if (!lastErr) break;
+        const msg = String(lastErr.message || '');
+        const colMatch =
+          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+          msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+        if (colMatch && Object.prototype.hasOwnProperty.call(dbPayload, colMatch[1])) {
+          const next = { ...dbPayload };
+          delete next[colMatch[1]];
+          dbPayload = next;
+          if (Object.keys(dbPayload).length === 0) {
+            lastErr = null;
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+
+      if (lastErr) {
+        const dbMsg = lastErr.message || 'Gagal menyimpan pengesahan BASTP ke database.';
+        showToast(dbMsg, 'error');
+        throw new Error(dbMsg);
+      }
+    }
+
+    const approvalMeta = {
+      bastp_approved: true,
+      bastp_approved_at: resolvedApprovedAt,
+      bastp_approved_by: resolvedApprovedBy,
+      ttd_pimpinan: resolvedTtdPimpinan
+    };
+
+    saveBastpMetaEntry(parsedId, approvalMeta);
+    lastTugasMutationAtRef.current = Date.now();
+
+    setTugas(prev => prev.map(t => Number(t.id) === parsedId ? {
+      ...t,
+      ...approvalMeta,
+      bastp: t.bastp ? { ...t.bastp, ...approvalMeta } : { ...approvalMeta }
+    } : t));
+
+    broadcastLiveSignal('bastp_approved', {
+      tugas_id: parsedId,
+      ...approvalMeta
+    });
+
+    showToast(`✅ BASTP Tiket #${parsedId} resmi DISAHKAN! Stempel & TTD Pimpinan Telkom Akses kini aktif di dokumen.`, 'success');
+    return approvalMeta;
+  }, [currentUser, broadcastLiveSignal, showToast]);
 
   const updateBarang = useCallback(async (id, updatedFields) => {
     const parsedId = parseInt(id, 10);
@@ -3583,11 +3845,12 @@ export function AppProvider({ children }) {
       handleApiMutationError(apiErr, showToast, 'Gagal mendaftarkan titik ODP baru di server.', 'addOdp');
     }
 
-    // 2. Direct Supabase Fallback HANYA jika Backend offline (!err.response) - Schema-Adaptive
+    // 2. Direct Supabase Fallback HANYA jika Backend offline (!err.response) - Schema-Adaptive (kirim keduanya alamat & nama_lokasi)
     if (!backendHandled && isSupabaseConfigured()) {
       const supabasePayload = {
         kode_odp: newOdpItem.kode_odp,
         alamat: newOdpItem.alamat,
+        nama_lokasi: newOdpItem.nama_lokasi,
         latitude: newOdpItem.latitude,
         longitude: newOdpItem.longitude,
         kapasitas_port: newOdpItem.kapasitas_port,
@@ -3599,7 +3862,9 @@ export function AppProvider({ children }) {
 
       const { data, error: dbErr } = await executeOdpSupabaseMutation('insert', supabasePayload);
       if (dbErr || !data) {
-        const dbMsg = dbErr?.message || 'Gagal menyimpan titik ODP ke database Supabase.';
+        const dbMsg = dbErr?.code === '23505'
+          ? `Kode ODP '${newOdpItem.kode_odp}' sudah ada di database! Gunakan kode ODP lain.`
+          : (dbErr?.message || 'Gagal menyimpan titik ODP ke database Supabase.');
         showToast(dbMsg, 'error');
         throw new Error(dbMsg);
       }
@@ -3659,7 +3924,13 @@ export function AppProvider({ children }) {
     if (!backendHandled && isSupabaseConfigured()) {
       const supabaseUpdate = {};
       if (cleanFields.kode_odp !== undefined) supabaseUpdate.kode_odp = cleanFields.kode_odp;
-      if (cleanFields.alamat !== undefined) supabaseUpdate.alamat = cleanFields.alamat;
+      if (cleanFields.alamat !== undefined) {
+        supabaseUpdate.alamat = cleanFields.alamat;
+        supabaseUpdate.nama_lokasi = cleanFields.alamat;
+      } else if (cleanFields.nama_lokasi !== undefined) {
+        supabaseUpdate.nama_lokasi = cleanFields.nama_lokasi;
+        supabaseUpdate.alamat = cleanFields.nama_lokasi;
+      }
       if (cleanFields.latitude !== undefined) supabaseUpdate.latitude = cleanFields.latitude;
       if (cleanFields.longitude !== undefined) supabaseUpdate.longitude = cleanFields.longitude;
       if (cleanFields.kapasitas_port !== undefined) supabaseUpdate.kapasitas_port = cleanFields.kapasitas_port;
@@ -4187,6 +4458,7 @@ export function AppProvider({ children }) {
     removeGpsEntry,
     resetGpsTracking,
     finishTugas,
+    approveBastp,
     addBarang,
     updateBarang,
     tambahStokBarang,
@@ -4248,6 +4520,7 @@ export function AppProvider({ children }) {
     removeGpsEntry,
     resetGpsTracking,
     finishTugas,
+    approveBastp,
     addBarang,
     updateBarang,
     tambahStokBarang,

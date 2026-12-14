@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS tugas (
     waktu_selesai TIMESTAMP WITH TIME ZONE,
     reconciliation JSONB,
     kelebihan_material JSONB,
+    ttd_teknisi TEXT,
+    ttd_pelanggan TEXT,
+    ttd_pimpinan TEXT,
+    bastp_approved BOOLEAN DEFAULT FALSE,
+    bastp_approved_at TIMESTAMP WITH TIME ZONE,
+    bastp_approved_by VARCHAR(150),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
 
     CONSTRAINT fk_tugas_pimpinan
@@ -100,7 +106,8 @@ CREATE TABLE IF NOT EXISTS detail_permohonan (
 CREATE TABLE IF NOT EXISTS odp (
     id BIGSERIAL PRIMARY KEY,
     kode_odp VARCHAR(50) UNIQUE NOT NULL,
-    nama_lokasi TEXT NOT NULL,
+    nama_lokasi TEXT,
+    alamat TEXT,
     latitude DECIMAL(10, 8) NOT NULL,
     longitude DECIMAL(11, 8) NOT NULL,
     kapasitas_port INTEGER NOT NULL DEFAULT 8,
@@ -114,7 +121,8 @@ CREATE TABLE IF NOT EXISTS odp (
 -- 7. TABEL PELANGGAN (MASTER DATA PELANGGAN PSB, AUDIT ASET ONT, & DEBT COLLECTOR DISMANTLE)
 CREATE TABLE IF NOT EXISTS pelanggan (
     id BIGSERIAL PRIMARY KEY,
-    id_pelanggan VARCHAR(30) UNIQUE NOT NULL,
+    id_pelanggan VARCHAR(40) UNIQUE NOT NULL,
+    tugas_id BIGINT UNIQUE REFERENCES tugas(id) ON DELETE CASCADE,
     nama VARCHAR(150) NOT NULL,
     no_telp VARCHAR(50),
     alamat TEXT NOT NULL,

@@ -182,6 +182,40 @@ exports.createTugas = async (req, res) => {
     data.created_at = createdIso;
   }
 
+  // Sinkronisasi best-effort data pelanggan baru ke tabel public.pelanggan di Supabase
+  try {
+    let odpCodeForPlg = odp_kode || null;
+    let plgLat = null;
+    let plgLng = null;
+    if (parsedOdpId && !isNaN(parsedOdpId)) {
+      const { data: odpRowPlg } = await supabase
+        .from('odp')
+        .select('kode_odp, latitude, longitude')
+        .eq('id', parsedOdpId)
+        .maybeSingle();
+      if (odpRowPlg) {
+        odpCodeForPlg = odpCodeForPlg || odpRowPlg.kode_odp;
+        plgLat = odpRowPlg.latitude ?? null;
+        plgLng = odpRowPlg.longitude ?? null;
+      }
+    }
+    await supabase.from('pelanggan').upsert([{
+      id_pelanggan: `PLG-PYK-${String(data.id).padStart(4, '0')}`,
+      tugas_id: Number(data.id),
+      nama: pelanggan_nama || `Pelanggan Tiket #${data.id}`,
+      no_telp: pelanggan_telp || '-',
+      alamat: lokasi || '-',
+      patokan: note || null,
+      latitude: plgLat,
+      longitude: plgLng,
+      odp_id: odpCodeForPlg,
+      status_langganan: 'Dalam Proses',
+      updated_at: new Date().toISOString()
+    }], { onConflict: 'tugas_id' });
+  } catch (plgErr) {
+    console.warn('[createTugas] Sync tabel pelanggan notice:', plgErr.message);
+  }
+
   // FASE DUAL BROADCAST: Generate Magic Link Token di auth_tokens & Siarkan ke Telegram
   let magicUrl = '';
   let token = '';
@@ -702,6 +736,8 @@ exports.closeTugas = async (req, res) => {
     foto_rumah,
     foto_sisa,
     tanda_tangan_pelanggan,
+    ttd_teknisi,
+    ttd_pelanggan,
     sn_ont,
     port_odp,
     odp_id,
@@ -851,12 +887,15 @@ exports.closeTugas = async (req, res) => {
   const ts = Date.now();
   const fallbackOntInput = (!foto_rumah && (foto_ont || foto_bukti)) ? (foto_ont || foto_bukti) : null;
 
-  const [urlSn, urlOpm, urlRumah, urlSisa, urlOntFallback] = await Promise.all([
+  const rawTtdPelanggan = ttd_pelanggan || tanda_tangan_pelanggan || null;
+  const [urlSn, urlOpm, urlRumah, urlSisa, urlOntFallback, urlTtdTeknisi, urlTtdPelanggan] = await Promise.all([
     foto_sn ? uploadBase64ToStorage(foto_sn, `closing/tugas-${parsedId}-sn-${ts}.jpg`) : Promise.resolve(null),
     foto_opm ? uploadBase64ToStorage(foto_opm, `closing/tugas-${parsedId}-opm-${ts}.jpg`) : Promise.resolve(null),
     foto_rumah ? uploadBase64ToStorage(foto_rumah, `closing/tugas-${parsedId}-rumah-${ts}.jpg`) : Promise.resolve(null),
     foto_sisa ? uploadBase64ToStorage(foto_sisa, `closing/tugas-${parsedId}-sisa-${ts}.jpg`) : Promise.resolve(null),
     fallbackOntInput ? uploadBase64ToStorage(fallbackOntInput, `closing/tugas-${parsedId}-bukti-${ts}.jpg`) : Promise.resolve(null),
+    ttd_teknisi ? uploadBase64ToStorage(ttd_teknisi, `closing/tugas-${parsedId}-ttd-teknisi-${ts}.png`) : Promise.resolve(null),
+    rawTtdPelanggan ? uploadBase64ToStorage(rawTtdPelanggan, `closing/tugas-${parsedId}-ttd-pelanggan-${ts}.png`) : Promise.resolve(null),
   ]);
 
   const fotoBuktiFinal = urlRumah || urlSn || urlOpm || urlOntFallback || existingTugas?.foto_bukti || null;
@@ -935,6 +974,9 @@ exports.closeTugas = async (req, res) => {
     foto_opm: urlOpm || existingTugas?.foto_opm || null,
     foto_rumah: urlRumah || existingTugas?.foto_rumah || null,
     foto_sisa: foto_sisa === null ? null : (urlSisa || existingTugas?.foto_sisa || null),
+    ttd_teknisi: urlTtdTeknisi || existingTugas?.ttd_teknisi || null,
+    ttd_pelanggan: urlTtdPelanggan || existingTugas?.ttd_pelanggan || null,
+    bastp_approved: false,
     sn_ont: sn !== '-' ? sn : (existingTugas?.sn_ont || null),
     redaman_dbm: redaman !== null ? redaman : (existingTugas?.redaman_dbm ?? null),
     port_odp: cleanPort || existingTugas?.port_odp || null,
@@ -952,7 +994,7 @@ exports.closeTugas = async (req, res) => {
     let updData = null;
     let updErr = null;
 
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const resUpd = await supabase
         .from('tugas')
         .update(payloadToTry)
@@ -967,7 +1009,7 @@ exports.closeTugas = async (req, res) => {
 
       const msg = String(updErr.message || '').toLowerCase();
       let stripped = false;
-      for (const optCol of ['reconciliation', 'kelebihan_material', 'odp_id']) {
+      for (const optCol of ['ttd_teknisi', 'ttd_pelanggan', 'bastp_approved', 'reconciliation', 'kelebihan_material', 'odp_id']) {
         if (msg.includes(optCol) && optCol in payloadToTry) {
           delete payloadToTry[optCol];
           stripped = true;
@@ -1001,7 +1043,7 @@ exports.closeTugas = async (req, res) => {
     updatedOdp = resolvedOdpRow;
   }
 
-  // 3b. Sinkronkan status SN ONT menjadi Terpasang di tabel ont_serials
+  // 3b. Sinkronkan status SN ONT menjadi Terpasang di tabel ont_serials & upsert tabel pelanggan
   if (sn && sn !== '-') {
     try {
       await supabase
@@ -1017,6 +1059,25 @@ exports.closeTugas = async (req, res) => {
         .eq('sn', sn);
     } catch { /* abaikan jika tabel ont_serials belum dimigrasi */ }
   }
+
+  try {
+    const pelRow = {
+      id_pelanggan: `PLG-PYK-${String(parsedId).padStart(4, '0')}`,
+      tugas_id: parsedId,
+      nama: pelanggan_nama || existingTugas?.pelanggan_nama || `Pelanggan Tiket #${parsedId}`,
+      no_telp: existingTugas?.pelanggan_telp || '-',
+      alamat: existingTugas?.lokasi || 'Payakumbuh',
+      latitude: updatedOdp?.latitude ?? null,
+      longitude: updatedOdp?.longitude ?? null,
+      odp_id: updatedOdp?.kode_odp || odp_kode || (resolvedOdpRow?.id ? String(resolvedOdpRow.id) : null),
+      port_odp: updatePayload.port_odp,
+      sn_ont: sn !== '-' ? sn : null,
+      foto_rumah: updatePayload.foto_rumah || updatePayload.foto_bukti || null,
+      status_langganan: 'Aktif Terpasang',
+      tanggal_pasang: waktuSelesaiIso
+    };
+    await supabase.from('pelanggan').upsert([pelRow], { onConflict: 'tugas_id' });
+  } catch { /* abaikan jika tabel pelanggan belum dimigrasi */ }
 
   // 4. Dispatch notifikasi ringkasan BASTP digital ke Grup Pimpinan di Telegram
   let tgResult = { success: false };
@@ -1061,17 +1122,106 @@ exports.closeTugas = async (req, res) => {
     foto_opm: updatePayload.foto_opm,
     foto_rumah: updatePayload.foto_rumah,
     foto_sisa: updatePayload.foto_sisa,
+    ttd_teknisi: updatePayload.ttd_teknisi,
+    ttd_pelanggan: updatePayload.ttd_pelanggan,
+    bastp_approved: false,
     reconciliation: normalizedRec,
     kelebihan_material: normalizedKelebihan,
     returned_barang: returnedBarangList,
-    tanda_tangan_pelanggan: Boolean(tanda_tangan_pelanggan),
+    tanda_tangan_pelanggan: Boolean(urlTtdPelanggan || tanda_tangan_pelanggan),
     bastp_no: bastpNo,
     odp_updated: updatedOdp,
     tugas: {
       ...updatedTugas,
+      ttd_teknisi: updatePayload.ttd_teknisi,
+      ttd_pelanggan: updatePayload.ttd_pelanggan,
+      bastp_approved: false,
       reconciliation: normalizedRec,
       kelebihan_material: normalizedKelebihan
     },
     telegram: tgResult
+  });
+};
+
+// 12. Pengesahan BASTP oleh Pimpinan (Menambahkan Tanda Tangan Pimpinan & Stempel Resmi Telkom Akses)
+exports.approveBastp = async (req, res) => {
+  const parsedId = parseInt(req.params.id, 10);
+  if (Number.isNaN(parsedId) || parsedId <= 0) {
+    return errorResponse(res, 400, 'ID tugas tidak valid');
+  }
+
+  const { data: existingTugas, error: findErr } = await supabase
+    .from('tugas')
+    .select('*')
+    .eq('id', parsedId)
+    .single();
+
+  if (findErr || !existingTugas) {
+    return errorResponse(res, 404, `Tiket tugas #${parsedId} tidak ditemukan`);
+  }
+
+  const st = String(existingTugas.status || '').toLowerCase().trim();
+  if (st !== 'done' && st !== 'closed' && st !== 'selesai') {
+    return errorResponse(res, 400, 'BASTP hanya dapat disahkan setelah pekerjaan selesai (Done)');
+  }
+
+  const { ttd_pimpinan } = req.body || {};
+  const ts = Date.now();
+  const urlTtdPimpinan = ttd_pimpinan
+    ? await uploadBase64ToStorage(ttd_pimpinan, `closing/tugas-${parsedId}-ttd-pimpinan-${ts}.png`)
+    : null;
+
+  const approvedAt = new Date().toISOString();
+  const approvedBy = req.user?.nama_lengkap || req.body?.approved_by || 'Pimpinan STO Payakumbuh';
+
+  let payloadToTry = {
+    bastp_approved: true,
+    bastp_approved_at: approvedAt,
+    bastp_approved_by: approvedBy,
+    ...(urlTtdPimpinan ? { ttd_pimpinan: urlTtdPimpinan } : {})
+  };
+
+  let updData = null;
+  let updErr = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const resUpd = await supabase
+      .from('tugas')
+      .update(payloadToTry)
+      .eq('id', parsedId)
+      .select()
+      .single();
+    updData = resUpd.data;
+    updErr = resUpd.error;
+    if (!updErr) break;
+    const msg = String(updErr.message || '').toLowerCase();
+    let stripped = false;
+    for (const optCol of ['ttd_pimpinan', 'bastp_approved_by', 'bastp_approved_at', 'bastp_approved']) {
+      if (msg.includes(optCol) && optCol in payloadToTry) {
+        delete payloadToTry[optCol];
+        stripped = true;
+        break;
+      }
+    }
+    if (!stripped || Object.keys(payloadToTry).length === 0) break;
+  }
+
+  if (updErr && Object.keys(payloadToTry).length > 0) {
+    return errorResponse(res, 500, 'Gagal menyimpan pengesahan BASTP ke database', updErr.message);
+  }
+
+  const finalPayload = {
+    ...(updData || existingTugas),
+    bastp_approved: true,
+    bastp_approved_at: approvedAt,
+    bastp_approved_by: approvedBy,
+    ttd_pimpinan: urlTtdPimpinan || updData?.ttd_pimpinan || null
+  };
+
+  return successResponse(res, 200, `BASTP Tiket #${parsedId} resmi disahkan oleh ${approvedBy}!`, {
+    tugas: finalPayload,
+    bastp_approved: true,
+    bastp_approved_at: approvedAt,
+    bastp_approved_by: approvedBy,
+    ttd_pimpinan: finalPayload.ttd_pimpinan
   });
 };

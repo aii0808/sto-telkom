@@ -12,11 +12,13 @@
  * ============================================================================
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTheme } from '../context/ThemeContext';
 import { useApp } from '../context/AppContext';
 import { parseTaskDetails } from '../utils/taskFormatter';
+import logoTelkom from '../assets/logoTelkom.png';
+import DigitalSignaturePad from './DigitalSignaturePad';
 import {
   Printer,
   X,
@@ -32,19 +34,29 @@ import {
   Package,
   Layers,
   Phone,
-  FileText
+  FileText,
+  Clock,
+  Stamp,
+  Loader2
 } from 'lucide-react';
 
 export default function ModalBASTP({ task, onClose }) {
   const { isDark } = useTheme();
   const {
+    currentUser,
     tugas = [],
     users = [],
     odp = [],
     permohonan = [],
     detailPermohonan = [],
-    barang = []
+    barang = [],
+    approveBastp
   } = useApp();
+
+  const [pimpinanSigs, setPimpinanSigs] = useState({});
+  const [approvingId, setApprovingId] = useState(null);
+
+  const isPimpinan = currentUser?.role === 'pimpinan';
 
   // 1. Deteksi apakah ini penugasan borongan kolektif (Batch Multi-Pelanggan)
   const isBatch = Boolean(
@@ -53,12 +65,17 @@ export default function ModalBASTP({ task, onClose }) {
     (Array.isArray(task?.pelanggan_list) && task.pelanggan_list.length > 1)
   );
 
-  // 2. Daftar pelanggan yang akan diterbitkan BASTP-nya
+  // 2. Daftar pelanggan yang akan diterbitkan BASTP-nya (selalu resolve data terbaru dari state tugas)
   const customerList = useMemo(() => {
     if (!task) return [];
+    const resolveLive = (item) => {
+      if (!item || item.id === undefined || item.id === null) return item;
+      const live = tugas.find(t => Number(t.id) === Number(item.id));
+      return live ? { ...item, ...live, bastp: { ...(item.bastp || {}), ...(live.bastp || {}) } } : item;
+    };
     if (isBatch) {
       if (Array.isArray(task.batch_tasks) && task.batch_tasks.length > 0) {
-        return task.batch_tasks;
+        return task.batch_tasks.map(resolveLive);
       }
       if (Array.isArray(task.tugas_ids) && task.tugas_ids.length > 0) {
         const found = tugas.filter(t => task.tugas_ids.map(Number).includes(Number(t.id)));
@@ -66,7 +83,7 @@ export default function ModalBASTP({ task, onClose }) {
       }
       if (Array.isArray(task.pelanggan_list) && task.pelanggan_list.length > 0) {
         return task.pelanggan_list.map((cust, idx) => ({
-          ...task,
+          ...resolveLive(task),
           id: `${task.id}-${idx + 1}`,
           pelanggan_nama: cust.nama || cust.name || cust,
           pelanggan_telp: cust.telp || cust.no_telp || task.pelanggan_telp,
@@ -75,8 +92,18 @@ export default function ModalBASTP({ task, onClose }) {
       }
     }
     // Single customer (kasus standar: 1 orang saja)
-    return [task];
+    return [resolveLive(task)];
   }, [task, isBatch, tugas]);
+
+  const handleApproveBastp = async (targetTaskId) => {
+    if (!approveBastp || approvingId) return;
+    setApprovingId(targetTaskId);
+    try {
+      await approveBastp(targetTaskId, pimpinanSigs[targetTaskId] || null);
+    } finally {
+      setApprovingId(null);
+    }
+  };
 
   if (!task) return null;
 
@@ -172,6 +199,13 @@ export default function ModalBASTP({ task, onClose }) {
     const pimpinanUser = (users || []).find(u => u.role === 'pimpinan');
     const pimpinanNama = pimpinanUser?.nama_lengkap || 'Manager STO Payakumbuh';
 
+    const ttdTeknisi = tItem.ttd_teknisi || existing?.ttd_teknisi || savedMeta?.ttd_teknisi || null;
+    const ttdPelanggan = tItem.ttd_pelanggan || tItem.tanda_tangan_pelanggan || existing?.ttd_pelanggan || savedMeta?.ttd_pelanggan || null;
+    const ttdPimpinan = tItem.ttd_pimpinan || existing?.ttd_pimpinan || savedMeta?.ttd_pimpinan || null;
+    const bastpApproved = Boolean(tItem.bastp_approved ?? existing?.bastp_approved ?? savedMeta?.bastp_approved ?? false);
+    const bastpApprovedAt = tItem.bastp_approved_at || existing?.bastp_approved_at || savedMeta?.bastp_approved_at || null;
+    const bastpApprovedBy = tItem.bastp_approved_by || existing?.bastp_approved_by || savedMeta?.bastp_approved_by || pimpinanNama;
+
     return {
       nomor_bastp: existing?.nomor_bastp || `BASTP/TA-PYK/${year}/${taskIdClean}`,
       odp_id: odpLabel,
@@ -191,6 +225,12 @@ export default function ModalBASTP({ task, onClose }) {
       foto_opm: tItem.foto_opm || existing?.foto_opm || tItem.bastp?.foto_opm || null,
       foto_rumah: tItem.foto_rumah || tItem.foto_bukti || existing?.foto_rumah || tItem.bastp?.foto_rumah || null,
       foto_sisa: tItem.foto_sisa || resolvedKelebihan?.foto || existing?.foto_sisa || null,
+      ttd_teknisi: ttdTeknisi,
+      ttd_pelanggan: ttdPelanggan,
+      ttd_pimpinan: ttdPimpinan,
+      bastp_approved: bastpApproved,
+      bastp_approved_at: bastpApprovedAt,
+      bastp_approved_by: bastpApprovedBy,
       kelebihan_material: resolvedKelebihan,
       jenis_kerja: tItem.jenis_kerja || task.jenis_kerja || 'Pasang Baru (PSB)',
       reconciliation: (() => {
@@ -354,9 +394,8 @@ export default function ModalBASTP({ task, onClose }) {
                 {/* KOP SURAT FORMAL TELKOM AKSES */}
                 <div className="pb-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-xl bg-linear-to-br from-rose-600 to-rose-700 flex flex-col items-center justify-center text-white shadow-md border-2 border-rose-400 shrink-0">
-                      <span className="font-black text-base tracking-wider leading-none">TA</span>
-                      <span className="text-[7px] font-bold tracking-tighter opacity-90 mt-0.5">TELKOM</span>
+                    <div className="w-12 h-12 rounded-xl bg-white flex items-center justify-center p-1 shadow-xs border-2 border-rose-500/40 shrink-0 overflow-hidden">
+                      <img src={logoTelkom} alt="Logo Telkom Akses" className="w-full h-full object-contain" />
                     </div>
                     <div>
                       <h1 className="text-sm sm:text-base font-black tracking-wide uppercase text-slate-900 print-text-dark">
@@ -380,13 +419,24 @@ export default function ModalBASTP({ task, onClose }) {
                       {bastp.nomor_bastp}
                     </div>
                     <div className="text-[10px] text-slate-600 print-text-dark">
-                      Closing: <strong>{bastp.waktu_closing || 'Belum tercatat (Data Legacy)'}</strong>
+                      Closing: <strong>{bastp.waktu_closing || 'Belum tercatat'}</strong>
                     </div>
-                    {customerList.length > 1 && (
-                      <span className="inline-block mt-0.5 px-2 py-0.2 rounded text-[9px] font-bold bg-purple-500/10 text-purple-700 border border-purple-500/30">
-                        Lembar {cIdx + 1} dari {customerList.length}
-                      </span>
-                    )}
+                    <div className="mt-0.5 flex items-center sm:justify-end gap-1.5 flex-wrap">
+                      {bastp.bastp_approved ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-400">
+                          ✓ Disahkan Pimpinan
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-400">
+                          Menunggu Pengesahan Pimpinan
+                        </span>
+                      )}
+                      {customerList.length > 1 && (
+                        <span className="inline-block px-2 py-0.5 rounded text-[9px] font-bold bg-purple-500/10 text-purple-700 border border-purple-500/30">
+                          Lembar {cIdx + 1} dari {customerList.length}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -549,7 +599,7 @@ export default function ModalBASTP({ task, onClose }) {
                 <div className="p-2 rounded-xl border bg-slate-50 border-slate-200 space-y-1.5">
                   <div className="grid grid-cols-3 gap-2">
                     <div className="space-y-0.5">
-                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                      <div className={`h-28 sm:h-32 print:h-24 w-full rounded-lg overflow-hidden flex items-center justify-center ${
                         bastp.foto_sn
                           ? 'border border-slate-300 bg-slate-50'
                           : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
@@ -562,7 +612,7 @@ export default function ModalBASTP({ task, onClose }) {
                           />
                         ) : (
                           <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
-                            <Barcode className="w-6 h-6 text-purple-600 mb-0.5" />
+                            <Barcode className="w-5 h-5 text-purple-600 mb-0.5" />
                             <span className="text-[8px] font-bold text-slate-600">Foto Barcode SN</span>
                             <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
@@ -574,7 +624,7 @@ export default function ModalBASTP({ task, onClose }) {
                     </div>
 
                     <div className="space-y-0.5">
-                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                      <div className={`h-28 sm:h-32 print:h-24 w-full rounded-lg overflow-hidden flex items-center justify-center ${
                         bastp.foto_opm
                           ? 'border border-slate-300 bg-slate-50'
                           : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
@@ -587,7 +637,7 @@ export default function ModalBASTP({ task, onClose }) {
                           />
                         ) : (
                           <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
-                            <Radio className="w-6 h-6 text-emerald-600 mb-0.5" />
+                            <Radio className="w-5 h-5 text-emerald-600 mb-0.5" />
                             <span className="text-[8px] font-bold text-slate-600">Layar Ukur OPM</span>
                             <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
@@ -599,7 +649,7 @@ export default function ModalBASTP({ task, onClose }) {
                     </div>
 
                     <div className="space-y-0.5">
-                      <div className={`aspect-square w-full rounded-lg overflow-hidden flex items-center justify-center ${
+                      <div className={`h-28 sm:h-32 print:h-24 w-full rounded-lg overflow-hidden flex items-center justify-center ${
                         bastp.foto_rumah
                           ? 'border border-slate-300 bg-slate-50'
                           : 'bg-slate-50 border border-dashed border-slate-300 text-slate-500'
@@ -612,7 +662,7 @@ export default function ModalBASTP({ task, onClose }) {
                           />
                         ) : (
                           <div className="flex flex-col items-center justify-center p-2 text-center text-slate-500">
-                            <Camera className="w-6 h-6 text-sky-600 mb-0.5" />
+                            <Camera className="w-5 h-5 text-sky-600 mb-0.5" />
                             <span className="text-[8px] font-bold text-slate-600">Foto Pelanggan</span>
                             <span className="text-[7px] text-slate-500">Belum diunggah</span>
                           </div>
@@ -682,32 +732,163 @@ export default function ModalBASTP({ task, onClose }) {
                   </div>
                 )}
 
-                {/* KOLOM TANDA TANGAN 3 PIHAK */}
-                <div className="grid grid-cols-3 gap-3 pt-2 border-t-2 border-slate-300 text-center text-xs print-text-dark">
-                  <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
-                    <div className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">Pelanggan Penerima</div>
-                    <div className="h-10 flex items-center justify-center border-y border-dashed border-slate-300 my-0.5 font-bold text-[11px] text-slate-900">
-                      ( {bastp.pelanggan_nama} )
+                {/* KOLOM TANDA TANGAN 3 PIHAK & STEMPEL DIGITAL TELKOM AKSES */}
+                <div className="grid grid-cols-3 gap-2.5 pt-2 border-t-2 border-slate-300 text-center text-xs print-text-dark">
+                  {/* 1. Pelanggan Penerima */}
+                  <div className="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between">
+                    <div className="text-[9px] text-slate-600 uppercase font-bold tracking-wider">Pelanggan Penerima</div>
+                    <div className="h-16 flex items-center justify-center my-1 relative bg-white rounded-lg border border-dashed border-slate-300 overflow-hidden px-1">
+                      {bastp.ttd_pelanggan && bastp.ttd_pelanggan !== '[TTD_TERSIMPAN]' ? (
+                        <img
+                          src={bastp.ttd_pelanggan}
+                          alt="Tanda Tangan Pelanggan"
+                          className="max-h-14 max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[8px] text-slate-400 italic">Belum ada TTD digital</span>
+                      )}
                     </div>
-                    <p className="text-[9px] text-slate-500">Penerima Layanan IndiHome</p>
+                    <div>
+                      <div className="font-bold text-[10px] text-slate-900 border-t border-slate-300 pt-0.5 truncate">
+                        ( {bastp.pelanggan_nama} )
+                      </div>
+                      <p className="text-[8px] text-slate-500">Penerima Layanan IndiHome</p>
+                    </div>
                   </div>
 
-                  <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
-                    <div className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">Teknisi Pelaksana</div>
-                    <div className="h-10 flex items-center justify-center border-y border-dashed border-slate-300 my-0.5 font-bold text-[11px] text-rose-600">
-                      ( {bastp.teknisi_nama} )
+                  {/* 2. Teknisi Pelaksana */}
+                  <div className="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between">
+                    <div className="text-[9px] text-slate-600 uppercase font-bold tracking-wider">Teknisi Pelaksana</div>
+                    <div className="h-16 flex items-center justify-center my-1 relative bg-white rounded-lg border border-dashed border-slate-300 overflow-hidden px-1">
+                      {bastp.ttd_teknisi && bastp.ttd_teknisi !== '[TTD_TERSIMPAN]' ? (
+                        <img
+                          src={bastp.ttd_teknisi}
+                          alt="Tanda Tangan Teknisi"
+                          className="max-h-14 max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[8px] text-slate-400 italic">Belum ada TTD digital</span>
+                      )}
                     </div>
-                    <p className="text-[9px] text-slate-500">Unit Provisioning &amp; Maintenance</p>
+                    <div>
+                      <div className="font-bold text-[10px] text-rose-700 border-t border-slate-300 pt-0.5 truncate">
+                        ( {bastp.teknisi_nama} )
+                      </div>
+                      <p className="text-[8px] text-slate-500">Unit Provisioning &amp; Maintenance</p>
+                    </div>
                   </div>
 
-                  <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
-                    <div className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">Pimpinan STO</div>
-                    <div className="h-10 flex items-center justify-center border-y border-dashed border-slate-300 my-0.5 font-bold text-[11px] text-slate-900">
-                      ( {bastp.pimpinan_nama} )
+                  {/* 3. Pimpinan STO — Kosong sebelum disetujui, Stempel + Logo Telkom Akses + TTD setelah disetujui */}
+                  <div className={`p-2 rounded-xl border flex flex-col justify-between ${
+                    bastp.bastp_approved
+                      ? 'border-rose-300 bg-rose-50/30'
+                      : 'border-slate-200 bg-slate-50/70'
+                  }`}>
+                    <div className="text-[9px] text-slate-600 uppercase font-bold tracking-wider">Pimpinan STO</div>
+                    <div className="h-16 flex items-center justify-center my-1 relative bg-white rounded-lg border border-dashed border-slate-300 overflow-hidden px-1">
+                      {bastp.bastp_approved ? (
+                        <div className="relative w-full h-full flex items-center justify-center">
+                          {/* Stempel Resmi Digital PT Telkom Akses */}
+                          <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg border-2 border-double border-rose-600/80 bg-rose-50/70 -rotate-3 select-none shadow-2xs">
+                            <img
+                              src={logoTelkom}
+                              alt="Stempel Telkom Akses"
+                              className="w-6 h-6 object-contain shrink-0 opacity-90"
+                            />
+                            <div className="text-left leading-tight">
+                              <div className="text-[7px] font-black uppercase tracking-wider text-rose-700">
+                                DISAHKAN • TELKOM AKSES
+                              </div>
+                              <div className="text-[6.5px] font-bold uppercase text-rose-600">
+                                STO KOTO NAN IV PAYAKUMBUH
+                              </div>
+                              {bastp.bastp_approved_at && (
+                                <div className="text-[6px] font-mono text-slate-600">
+                                  {new Date(bastp.bastp_approved_at).toLocaleDateString('id-ID', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric'
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          {/* Overlay Tanda Tangan Pimpinan (jika digoreskan) */}
+                          {bastp.ttd_pimpinan && bastp.ttd_pimpinan !== '[TTD_TERSIMPAN]' && (
+                            <img
+                              src={bastp.ttd_pimpinan}
+                              alt="Tanda Tangan Pimpinan STO"
+                              className="absolute inset-0 m-auto max-h-14 max-w-[90%] object-contain pointer-events-none"
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-center px-1">
+                          <Clock className="w-3.5 h-3.5 text-amber-500 mb-0.5" />
+                          <span className="text-[8px] font-semibold text-amber-700 leading-tight">
+                            Menunggu Pengesahan Pimpinan
+                          </span>
+                        </div>
+                      )}
                     </div>
-                    <p className="text-[9px] text-slate-500">Manager STO Payakumbuh</p>
+                    <div>
+                      <div className="font-bold text-[10px] text-slate-900 border-t border-slate-300 pt-0.5 truncate">
+                        ( {bastp.bastp_approved ? (bastp.bastp_approved_by || bastp.pimpinan_nama) : bastp.pimpinan_nama} )
+                      </div>
+                      <p className="text-[8px] text-slate-500">Manager STO Payakumbuh</p>
+                    </div>
                   </div>
                 </div>
+
+                {/* PANEL PENGESAHAN BASTP KHUSUS PIMPINAN (TIDAK IKUT TERCETAK DI PDF) */}
+                {isPimpinan && !bastp.bastp_approved && (
+                  <div className="no-print mt-3 p-4 rounded-2xl border-2 border-rose-300 bg-rose-50/70 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="p-1.5 rounded-lg bg-rose-600 text-white shrink-0">
+                          <Stamp className="w-4 h-4" />
+                        </span>
+                        <div>
+                          <h4 className="text-xs font-black text-rose-900 uppercase tracking-wide">
+                            Pengesahan BASTP &amp; Pembubuhan Stempel Telkom Akses
+                          </h4>
+                          <p className="text-[11px] text-rose-700">
+                            Setelah Anda menyetujui hasil pekerjaan ini, tanda tangan Pimpinan &amp; stempel resmi PT Telkom Akses otomatis terbit di dokumen BASTP.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <DigitalSignaturePad
+                      label="Tanda Tangan Digital Pimpinan STO (Opsional — Stempel Resmi Otomatis Dibubuhkan)"
+                      placeholder="Goreskan tanda tangan Pimpinan di sini..."
+                      heightClass="h-28"
+                      value={pimpinanSigs[cTask.id] || ''}
+                      onChange={(sig) => setPimpinanSigs(prev => ({ ...prev, [cTask.id]: sig }))}
+                    />
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={approvingId === cTask.id}
+                        onClick={() => handleApproveBastp(cTask.id)}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs shadow-md flex items-center gap-2 cursor-pointer"
+                      >
+                        {approvingId === cTask.id ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Mengesahkan BASTP...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Setujui &amp; Sahkan BASTP + Stempel Telkom Akses</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               </div>
             );

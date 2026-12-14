@@ -155,6 +155,7 @@ exports.createOdp = async (req, res) => {
   const supabasePayload = {
     kode_odp: cleanKode,
     alamat: loc,
+    nama_lokasi: loc,
     latitude: Number(parsedLat.toFixed(6)),
     longitude: Number(parsedLng.toFixed(6)),
     kapasitas_port: parsedKapasitas,
@@ -231,9 +232,9 @@ exports.updateOdp = async (req, res) => {
   if (locInput !== undefined) {
     const cleanLoc = String(locInput).trim();
     if (cleanLoc) {
-      if ('alamat' in existing) {
-        supabaseUpdate.alamat = cleanLoc;
-      } else {
+      if ('alamat' in existing) supabaseUpdate.alamat = cleanLoc;
+      if ('nama_lokasi' in existing) supabaseUpdate.nama_lokasi = cleanLoc;
+      if (!('alamat' in existing) && !('nama_lokasi' in existing)) {
         supabaseUpdate.nama_lokasi = cleanLoc;
       }
     }

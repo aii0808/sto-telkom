@@ -13,7 +13,8 @@ const {
   selesaikanTugas,
   getTugasAktif,
   checkInTugas,
-  closeTugas
+  closeTugas,
+  approveBastp
 } = require('../controllers/tugasController');
 
 // Endpoint Manajemen Tiket Tugas STO
@@ -30,6 +31,7 @@ router.patch('/:id/checkin', verifyAuth, requireRole('teknisi', 'pimpinan'), che
 router.post('/:id/checkin', verifyAuth, requireRole('teknisi', 'pimpinan'), checkInTugas);
 router.put('/:id/close', verifyAuth, requireRole('teknisi', 'pimpinan'), closeTugas);
 router.post('/:id/close', verifyAuth, requireRole('teknisi', 'pimpinan'), closeTugas);
+router.patch('/:id/approve-bastp', verifyAuth, requireRole('pimpinan'), approveBastp);
 router.patch('/:id/selesai', verifyAuth, requireRole('teknisi', 'pimpinan'), upload.single('foto'), selesaikanTugas);
 
 module.exports = router;
