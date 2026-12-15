@@ -1165,11 +1165,17 @@ exports.approveBastp = async (req, res) => {
     return errorResponse(res, 400, 'BASTP hanya dapat disahkan setelah pekerjaan selesai (Done)');
   }
 
+  if (existingTugas.bastp_approved === true) {
+    return errorResponse(res, 409, `BASTP Tiket #${parsedId} sudah disahkan sebelumnya dan bersifat final.`);
+  }
+
   const { ttd_pimpinan } = req.body || {};
+  if (!ttd_pimpinan || !String(ttd_pimpinan).trim()) {
+    return errorResponse(res, 400, 'Tanda tangan digital Pimpinan wajib digoreskan sebelum mengesahkan BASTP');
+  }
+
   const ts = Date.now();
-  const urlTtdPimpinan = ttd_pimpinan
-    ? await uploadBase64ToStorage(ttd_pimpinan, `closing/tugas-${parsedId}-ttd-pimpinan-${ts}.png`)
-    : null;
+  const urlTtdPimpinan = await uploadBase64ToStorage(ttd_pimpinan, `closing/tugas-${parsedId}-ttd-pimpinan-${ts}.png`);
 
   const approvedAt = new Date().toISOString();
   const approvedBy = req.user?.nama_lengkap || req.body?.approved_by || 'Robby Permana Putra';

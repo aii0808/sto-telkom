@@ -5,10 +5,12 @@ export default function DigitalSignaturePad({
   label = 'Tanda Tangan Digital',
   placeholder = 'Goreskan tanda tangan di sini (jari / stylus / mouse)...',
   onSave,
+  onChange,
   isDark = true,
   heightClass = 'h-32',
   required = false
 }) {
+  const notifyChange = onSave || onChange;
   const canvasRef = useRef(null);
   const drawingRef = useRef(false);
   const [hasDrawn, setHasDrawn] = useState(false);
@@ -74,8 +76,8 @@ export default function DigitalSignaturePad({
     if (!drawingRef.current) return;
     if (e && e.preventDefault) e.preventDefault();
     drawingRef.current = false;
-    if (onSave && canvasRef.current) {
-      onSave(canvasRef.current.toDataURL('image/png'));
+    if (notifyChange && canvasRef.current) {
+      notifyChange(canvasRef.current.toDataURL('image/png'));
     }
   };
 
@@ -85,7 +87,7 @@ export default function DigitalSignaturePad({
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     setHasDrawn(false);
-    if (onSave) onSave(null);
+    if (notifyChange) notifyChange(null);
   };
 
   return (

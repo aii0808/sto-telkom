@@ -3199,12 +3199,25 @@ export function AppProvider({ children }) {
     };
   }, [tugas, barang, odp, ontSerials, currentUser, broadcastLiveSignal, showToast]);
 
-  // SOP 6.5: Pimpinan mengesahkan BASTP hasil pekerjaan (membubuhkan TTD & Stempel Resmi Telkom Akses)
+  // SOP 6.5: Pimpinan mengesahkan BASTP hasil pekerjaan (1x pengesahan final + wajib TTD digital Pimpinan + Stempel Telkom Akses)
   const approveBastp = useCallback(async (tugasId, ttdPimpinanDataUrl = null) => {
     const parsedId = parseInt(tugasId, 10);
     if (!parsedId || Number.isNaN(parsedId)) {
       showToast('ID tiket BASTP tidak valid!', 'error');
       return null;
+    }
+
+    const existingTask = tugas.find(t => Number(t.id) === parsedId);
+    if (existingTask?.bastp_approved) {
+      const lockedMsg = `BASTP Tiket #${parsedId} sudah disahkan sebelumnya dan bersifat final.`;
+      showToast(lockedMsg, 'warning');
+      return null;
+    }
+
+    if (!ttdPimpinanDataUrl || !String(ttdPimpinanDataUrl).trim()) {
+      const sigMsg = 'Tanda tangan digital Pimpinan wajib digoreskan sebelum mengesahkan BASTP!';
+      showToast(sigMsg, 'error');
+      throw new Error(sigMsg);
     }
 
     const approverName = currentUser?.nama_lengkap || 'Robby Permana Putra';
@@ -3300,7 +3313,7 @@ export function AppProvider({ children }) {
 
     showToast(`✅ BASTP Tiket #${parsedId} resmi DISAHKAN! Stempel & TTD Pimpinan Telkom Akses kini aktif di dokumen.`, 'success');
     return approvalMeta;
-  }, [currentUser, broadcastLiveSignal, showToast]);
+  }, [tugas, currentUser, broadcastLiveSignal, showToast]);
 
   const updateBarang = useCallback(async (id, updatedFields) => {
     const parsedId = parseInt(id, 10);

@@ -55,7 +55,7 @@ export default function ModalBASTP({ task, onClose }) {
 
   const [pimpinanSigs, setPimpinanSigs] = useState({});
   const [approvingId, setApprovingId] = useState(null);
-  const [resigningId, setResigningId] = useState(null);
+  const [approvalError, setApprovalError] = useState('');
 
   const isPimpinan = currentUser?.role === 'pimpinan';
 
@@ -98,10 +98,17 @@ export default function ModalBASTP({ task, onClose }) {
 
   const handleApproveBastp = async (targetTaskId) => {
     if (!approveBastp || approvingId) return;
+    const sigData = pimpinanSigs[targetTaskId];
+    if (!sigData) {
+      setApprovalError('Silakan goreskan tanda tangan digital Pimpinan terlebih dahulu sebelum mengesahkan BASTP.');
+      return;
+    }
+    setApprovalError('');
     setApprovingId(targetTaskId);
     try {
-      await approveBastp(targetTaskId, pimpinanSigs[targetTaskId] || null);
-      setResigningId(null);
+      await approveBastp(targetTaskId, sigData);
+    } catch (err) {
+      setApprovalError(err?.message || 'Gagal mengesahkan BASTP.');
     } finally {
       setApprovingId(null);
     }
@@ -837,9 +844,9 @@ export default function ModalBASTP({ task, onClose }) {
                   </div>
                 </div>
 
-                {/* PANEL PENGESAHAN / UPDATE TTD PIMPINAN (TIDAK IKUT TERCETAK DI PDF) */}
-                {isPimpinan && (!bastp.bastp_approved || resigningId === cTask.id) && (
-                  <div className="no-print mt-3 p-4 rounded-2xl border-2 border-rose-300 bg-rose-50/70 space-y-3">
+                {/* PANEL PENGESAHAN BASTP KHUSUS PIMPINAN — HANYA MUNCUL 1 KALI SEBELUM DISAHKAN (TIDAK IKUT TERCETAK DI PDF) */}
+                {isPimpinan && !bastp.bastp_approved && (
+                  <div className="no-print mt-3 p-4 rounded-2xl border-2 border-rose-300 bg-rose-50/80 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="p-1.5 rounded-lg bg-rose-600 text-white shrink-0">
@@ -847,73 +854,58 @@ export default function ModalBASTP({ task, onClose }) {
                         </span>
                         <div>
                           <h4 className="text-xs font-black text-rose-900 uppercase tracking-wide">
-                            {bastp.bastp_approved
-                              ? 'Perbarui Tanda Tangan Digital Pimpinan STO'
-                              : 'Pengesahan BASTP & Pembubuhan Stempel Telkom Akses'}
+                            Pengesahan BASTP &amp; Stempel Telkom Akses (1x Pengesahan Final)
                           </h4>
                           <p className="text-[11px] text-rose-700">
-                            Goreskan tanda tangan digital Anda di bawah — akan ditampilkan menyilang alami bersama stempel resmi <strong>Telkom Akses</strong> atas nama <strong>{bastp.pimpinan_nama}</strong>.
+                            Goreskan tanda tangan digital <strong>{bastp.pimpinan_nama}</strong> lalu klik Sahkan. Setelah disahkan, TTD &amp; stempel <strong>Telkom Akses</strong> terkunci permanen pada dokumen BASTP.
                           </p>
                         </div>
                       </div>
-                      {bastp.bastp_approved && (
-                        <button
-                          type="button"
-                          onClick={() => setResigningId(null)}
-                          className="text-xs font-bold text-slate-500 hover:text-slate-800 px-2 py-1 rounded-lg cursor-pointer"
-                        >
-                          Tutup
-                        </button>
-                      )}
                     </div>
+
+                    {approvalError && (
+                      <div className="p-2.5 rounded-xl bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-bold">
+                        {approvalError}
+                      </div>
+                    )}
 
                     <DigitalSignaturePad
                       label={`Tanda Tangan Digital Pimpinan STO (${bastp.pimpinan_nama})`}
                       placeholder="Goreskan tanda tangan Pimpinan di sini..."
                       heightClass="h-28"
-                      value={pimpinanSigs[cTask.id] || ''}
-                      onChange={(sig) => setPimpinanSigs(prev => ({ ...prev, [cTask.id]: sig }))}
+                      isDark={false}
+                      required={true}
+                      onSave={(sig) => {
+                        setApprovalError('');
+                        setPimpinanSigs(prev => ({ ...prev, [cTask.id]: sig }));
+                      }}
                     />
 
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {pimpinanSigs[cTask.id]
+                          ? '✓ TTD Pimpinan siap — klik tombol Sahkan untuk menerbitkan stempel Telkom Akses.'
+                          : 'Wajib menggoreskan TTD digital Pimpinan terlebih dahulu.'}
+                      </span>
                       <button
                         type="button"
-                        disabled={approvingId === cTask.id}
+                        disabled={!pimpinanSigs[cTask.id] || approvingId === cTask.id}
                         onClick={() => handleApproveBastp(cTask.id)}
-                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs shadow-md flex items-center gap-2 cursor-pointer"
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white font-black text-xs shadow-md flex items-center gap-2 cursor-pointer"
                       >
                         {approvingId === cTask.id ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>Menyimpan Pengesahan...</span>
+                            <span>Mengesahkan BASTP...</span>
                           </>
                         ) : (
                           <>
                             <CheckCircle2 className="w-4 h-4" />
-                            <span>
-                              {bastp.bastp_approved
-                                ? 'Simpan TTD Pimpinan & Stempel Telkom Akses'
-                                : 'Setujui & Sahkan BASTP + Stempel Telkom Akses'}
-                            </span>
+                            <span>Sahkan BASTP &amp; Bubuhkan Stempel Telkom Akses</span>
                           </>
                         )}
                       </button>
                     </div>
-                  </div>
-                )}
-
-                {isPimpinan && bastp.bastp_approved && resigningId !== cTask.id && (
-                  <div className="no-print mt-2 flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
-                    <span className="font-semibold">
-                      ✓ BASTP telah disahkan oleh <strong>{bastp.bastp_approved_by || bastp.pimpinan_nama}</strong> dengan stempel Telkom Akses.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setResigningId(cTask.id)}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-700 border border-emerald-300 font-bold text-[10px] cursor-pointer shrink-0"
-                    >
-                      {bastp.ttd_pimpinan ? 'Perbarui TTD Pimpinan' : '+ Tambah TTD Pimpinan'}
-                    </button>
                   </div>
                 )}
 
