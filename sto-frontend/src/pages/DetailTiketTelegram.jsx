@@ -200,7 +200,7 @@ export default function DetailTiketTelegram() {
     setIsLocating(true);
     if (!navigator.geolocation) {
       // Fallback koordinat Payakumbuh
-      const fallback = { latitude: -0.2285, longitude: 100.6335 };
+      const fallback = { latitude: -0.22850173785448868, longitude: 100.62448065434566 };
       checkInTugas(task.id, fallback);
       setCheckInCoords(fallback);
       setCheckInDone(true);
@@ -221,7 +221,7 @@ export default function DetailTiketTelegram() {
       },
       (err) => {
         console.warn('Geolocation notice:', err.message);
-        const fallback = { latitude: -0.2289, longitude: 100.6322 };
+        const fallback = { latitude: -0.22850173785448868, longitude: 100.62448065434566 };
         checkInTugas(task.id, fallback);
         setCheckInCoords(fallback);
         setCheckInDone(true);

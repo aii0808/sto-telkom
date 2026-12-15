@@ -115,14 +115,14 @@ export default function DashboardTeknisi() {
       resolved = true;
       setIsCheckingInId(null);
       checkInTugas(targetTask.id, {
-        latitude: lat || targetTask.target_lat || -0.2285,
-        longitude: lng || targetTask.target_lng || 100.6335
+        latitude: lat || targetTask.target_lat || -0.22850173785448868,
+        longitude: lng || targetTask.target_lng || 100.62448065434566
       });
     };
 
     // Strict 1000ms safety timer fallback - NEVER hangs!
     const timer = setTimeout(() => {
-      doCheck(targetTask.target_lat || -0.2285, targetTask.target_lng || 100.6335);
+      doCheck(targetTask.target_lat || -0.22850173785448868, targetTask.target_lng || 100.62448065434566);
     }, 1000);
 
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -133,13 +133,13 @@ export default function DashboardTeknisi() {
         },
         () => {
           clearTimeout(timer);
-          doCheck(targetTask.target_lat || -0.2285, targetTask.target_lng || 100.6335);
+          doCheck(targetTask.target_lat || -0.22850173785448868, targetTask.target_lng || 100.62448065434566);
         },
         { timeout: 900, maximumAge: 60000, enableHighAccuracy: false }
       );
     } else {
       clearTimeout(timer);
-      doCheck(targetTask.target_lat || -0.2285, targetTask.target_lng || 100.6335);
+      doCheck(targetTask.target_lat || -0.22850173785448868, targetTask.target_lng || 100.62448065434566);
     }
   };
 

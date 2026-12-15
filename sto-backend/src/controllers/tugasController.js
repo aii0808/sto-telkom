@@ -1172,7 +1172,7 @@ exports.approveBastp = async (req, res) => {
     : null;
 
   const approvedAt = new Date().toISOString();
-  const approvedBy = req.user?.nama_lengkap || req.body?.approved_by || 'Pimpinan STO Payakumbuh';
+  const approvedBy = req.user?.nama_lengkap || req.body?.approved_by || 'Robby Permana Putra';
 
   let payloadToTry = {
     bastp_approved: true,

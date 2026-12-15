@@ -3207,7 +3207,7 @@ export function AppProvider({ children }) {
       return null;
     }
 
-    const approverName = currentUser?.nama_lengkap || 'Pimpinan STO Payakumbuh';
+    const approverName = currentUser?.nama_lengkap || 'Robby Permana Putra';
     const approvedAtIso = new Date().toISOString();
 
     let backendHandled = false;
@@ -3642,8 +3642,8 @@ export function AppProvider({ children }) {
 
   const checkInTugas = useCallback(async (id, coords = {}) => {
     const parsedId = parseInt(id, 10);
-    const lat = coords.latitude || -0.2289;
-    const lng = coords.longitude || 100.6322;
+    const lat = coords.latitude || STO_COORDINATES.lat;
+    const lng = coords.longitude || STO_COORDINATES.lng;
     const waktu = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
 
     // 1. Jalur Utama: Express Backend API (Single Source of Truth + Guard tiket Done)
@@ -3901,8 +3901,10 @@ export function AppProvider({ children }) {
     if (cleanFields.port_terpakai !== undefined) cleanFields.port_terpakai = Math.max(0, parseInt(cleanFields.port_terpakai, 10) || 0);
     if (cleanFields.kapasitas_port !== undefined && cleanFields.port_terpakai !== undefined) {
       cleanFields.port_terpakai = Math.min(cleanFields.kapasitas_port, cleanFields.port_terpakai);
-      const r = cleanFields.port_terpakai / cleanFields.kapasitas_port;
-      cleanFields.status = r >= 1 ? 'Penuh' : r >= 0.7 ? 'Hampir Penuh' : 'Tersedia';
+      if (cleanFields.status !== 'Maintenance') {
+        const r = cleanFields.port_terpakai / cleanFields.kapasitas_port;
+        cleanFields.status = r >= 1 ? 'Penuh' : r >= 0.7 ? 'Hampir Penuh' : 'Tersedia';
+      }
     }
     if (cleanFields.nama_lokasi && !cleanFields.alamat) cleanFields.alamat = cleanFields.nama_lokasi;
     if (cleanFields.alamat && !cleanFields.nama_lokasi) cleanFields.nama_lokasi = cleanFields.alamat;

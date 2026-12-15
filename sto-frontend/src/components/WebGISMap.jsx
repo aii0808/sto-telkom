@@ -198,6 +198,10 @@ const MAP_LAYERS = {
   }
 };
 
+// Koordinat presisi Kantor Sentral STO Telkom Payakumbuh
+const DEFAULT_STO_LAT = -0.22850173785448868;
+const DEFAULT_STO_LNG = 100.62448065434566;
+
 // Helper sanitasi HTML ketat untuk mencegah Stored XSS & rusak akibat karakter kutip (', ", <, >) di Leaflet popup/tooltip
 function escapeHtml(value) {
   return String(value ?? '')
@@ -312,6 +316,7 @@ export default function WebGISMap({
   const clusterGroupRef = useRef(null);
   const odpMarkersRef = useRef({});
   const taskMarkersRef = useRef({});
+  const stoMarkerRef = useRef(null);
   const tempMarkerRef = useRef(null);
   const pendingMoveEndRef = useRef(null);
   const focusedOdpIdRef = useRef(null);
@@ -342,8 +347,8 @@ export default function WebGISMap({
 
   // Armada Teknisi Lapangan (100% Sinkron Realtime dengan Status & Lokasi Tugas di Dashboard Pimpinan)
   const fieldTechs = useMemo(() => {
-    const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
-    const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : 100.624482;
+    const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : DEFAULT_STO_LAT;
+    const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : DEFAULT_STO_LNG;
     const isActiveStatus = (st) => ['progress', 'in_progress', 'in-progress', 'assigned', 'pengerjaan'].includes(String(st || '').toLowerCase().trim());
 
     const uniqueTechs = [];
@@ -460,44 +465,60 @@ export default function WebGISMap({
     status: 'Tersedia'
   });
 
-  // Modal Edit ODP
+  // Modal Edit ODP & Mode Reposisi Titik ODP
   const [editingOdp, setEditingOdp] = useState(null);
+  const [editError, setEditError] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
+  const [repositioningOdp, setRepositioningOdp] = useState(null);
+  const odpListRef = useRef(odp);
+  odpListRef.current = odp;
 
   // Helper tutup modal edit ODP & bersihkan referensi parent
   const handleCloseEditModal = useCallback(() => {
     setShowEditModal(false);
     setEditingOdp(null);
+    setEditError('');
     if (typeof onClearEditOdp === 'function') {
       onClearEditOdp();
     }
   }, [onClearEditOdp]);
 
-  // Sinkronisasi prop odpToEdit dari parent (WebGISTracking) ke modal edit ODP
+  // Sinkronisasi prop odpToEdit dari parent (WebGISTracking) ke modal edit ODP (hanya saat odpToEdit berubah)
   useEffect(() => {
     if (odpToEdit) {
       const target = typeof odpToEdit === 'object'
         ? odpToEdit
-        : odp.find(o => Number(o.id) === Number(odpToEdit));
+        : (odpListRef.current || []).find(o => Number(o.id) === Number(odpToEdit));
       if (target) {
+        setEditError('');
         setEditingOdp({ ...target });
         setShowEditModal(true);
       }
     }
-  }, [odpToEdit, odp]);
+  }, [odpToEdit]);
 
-  // Handler aman untuk aksi Edit / Hapus ODP dari popup Leaflet (DOM event listener, bebas inline onclick & bebas XSS)
+  // Handler aman untuk aksi Edit / Pindah Lokasi / Hapus ODP dari popup Leaflet (DOM event listener, bebas inline onclick & bebas XSS)
   const handlePopupEditOdpRef = useRef(null);
+  const handlePopupRepositionOdpRef = useRef(null);
   const handlePopupDeleteOdpRef = useRef(null);
 
   handlePopupEditOdpRef.current = (point) => {
     if (!point) return;
+    const freshPoint = (odpListRef.current || []).find(o => Number(o.id) === Number(point.id)) || point;
+    setEditError('');
+    setEditingOdp({ ...freshPoint });
+    setShowEditModal(true);
     if (typeof onEditOdp === 'function') {
-      onEditOdp(point);
-    } else {
-      setEditingOdp({ ...point });
-      setShowEditModal(true);
+      onEditOdp(freshPoint);
     }
+  };
+
+  handlePopupRepositionOdpRef.current = (point) => {
+    if (!point) return;
+    const freshPoint = (odpListRef.current || []).find(o => Number(o.id) === Number(point.id)) || point;
+    setIsPinpointMode(false);
+    setRepositioningOdp(freshPoint);
+    showToast(`📍 Mode Pindah Lokasi "${freshPoint.kode_odp}": Klik titik baru di peta!`, 'info');
   };
 
   handlePopupDeleteOdpRef.current = async (point) => {
@@ -512,6 +533,9 @@ export default function WebGISMap({
     if (confirmed) {
       try {
         await deleteOdp(point.id);
+        if (editingOdp && Number(editingOdp.id) === Number(point.id)) {
+          handleCloseEditModal();
+        }
       } catch {
         // Toast error sudah ditangani di AppContext
       }
@@ -592,12 +616,12 @@ export default function WebGISMap({
 
     const initialLayer = localStorage.getItem('sto_selected_map_layer') || 'satellite';
 
-    const safeCenterLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
-    const safeCenterLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : 100.624482;
+    const safeCenterLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : DEFAULT_STO_LAT;
+    const safeCenterLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : DEFAULT_STO_LNG;
 
     const map = L.map(mapRef.current, {
       center: [safeCenterLat, safeCenterLng],
-      zoom: 14,
+      zoom: 15,
       preferCanvas: true, // Optimasi performa render canvas untuk puluhan/ratusan marker ODP & vector
       zoomControl: false,
       scrollWheelZoom: true, // Zoom responsif dengan scroll/mouse wheel
@@ -786,10 +810,10 @@ export default function WebGISMap({
   }, []);
 
   const handleOpenManualModal = useCallback(() => {
-    const rawLat = STO_COORDINATES?.lat || -0.228582;
-    const rawLng = STO_COORDINATES?.lng || 100.624482;
-    const safeLat = parseGpsCoord(rawLat, -0.228582);
-    const safeLng = parseGpsCoord(rawLng, 100.624482);
+    const rawLat = STO_COORDINATES?.lat || DEFAULT_STO_LAT;
+    const rawLng = STO_COORDINATES?.lng || DEFAULT_STO_LNG;
+    const safeLat = parseGpsCoord(rawLat, DEFAULT_STO_LAT);
+    const safeLng = parseGpsCoord(rawLng, DEFAULT_STO_LNG);
 
     if (tempMarkerRef.current && mapInstanceRef.current) {
       safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
@@ -851,22 +875,66 @@ export default function WebGISMap({
     return () => window.removeEventListener('sto:open-add-odp', handleHeaderAddOdp);
   }, []);
 
-  // Shortcut keyboard ESC untuk membatalkan mode pinpoint
+  // Shortcut keyboard ESC untuk membatalkan mode pinpoint atau pindah lokasi ODP
   useEffect(() => {
-    if (!isPinpointMode) return;
+    if (!isPinpointMode && !repositioningOdp) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        setIsPinpointMode(false);
-        if (tempMarkerRef.current && mapInstanceRef.current) {
-          safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
-          tempMarkerRef.current = null;
+        if (isPinpointMode) {
+          setIsPinpointMode(false);
+          if (tempMarkerRef.current && mapInstanceRef.current) {
+            safeRemoveLayer(mapInstanceRef.current, tempMarkerRef.current);
+            tempMarkerRef.current = null;
+          }
+          showToast('Mode Pinpoint dibatalkan', 'info');
         }
-        showToast('Mode Pinpoint dibatalkan', 'info');
+        if (repositioningOdp) {
+          setRepositioningOdp(null);
+          showToast('Mode Pindah Lokasi ODP dibatalkan', 'info');
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPinpointMode, showToast]);
+  }, [isPinpointMode, repositioningOdp, showToast]);
+
+  // Efek Mode Pindah Lokasi ODP (klik peta untuk memperbarui koordinat ODP terpilih)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const container = mapRef.current;
+    if (!map || !container || !repositioningOdp) return;
+
+    container.style.cursor = 'crosshair';
+    const handleRepositionClick = (e) => {
+      const { lat, lng } = e.latlng;
+      const latFixed = Number(lat.toFixed(6));
+      const lngFixed = Number(lng.toFixed(6));
+      const targetOdp = repositioningOdp;
+      setRepositioningOdp(null);
+      container.style.cursor = '';
+
+      setEditError('');
+      setEditingOdp({
+        ...targetOdp,
+        latitude: latFixed.toFixed(6),
+        longitude: lngFixed.toFixed(6)
+      });
+      setShowEditModal(true);
+
+      fetchReverseGeocodeAddress(latFixed, lngFixed).then((addr) => {
+        if (addr) {
+          setEditingOdp(prev => (prev && Number(prev.id) === Number(targetOdp.id) ? { ...prev, alamat: addr, nama_lokasi: addr } : prev));
+        }
+      });
+      showToast(`Koordinat baru "${targetOdp.kode_odp}" dipilih (${latFixed.toFixed(6)}, ${lngFixed.toFixed(6)}). Klik Simpan Perubahan ODP.`, 'success');
+    };
+
+    map.on('click', handleRepositionClick);
+    return () => {
+      map.off('click', handleRepositionClick);
+      if (container && !isPinpointMode) container.style.cursor = '';
+    };
+  }, [repositioningOdp, isPinpointMode, fetchReverseGeocodeAddress, showToast]);
 
   // Efek Mode Pinpoint: Crosshair & Tangkap Koordinat Klik Peta
   useEffect(() => {
@@ -1027,18 +1095,34 @@ export default function WebGISMap({
     e.preventDefault();
     if (!editingOdp || isSubmittingOdp) return;
 
+    setEditError('');
+    const cleanKode = String(editingOdp.kode_odp || '').toUpperCase().trim();
+    const cleanAlamat = String(editingOdp.alamat || editingOdp.nama_lokasi || '').trim();
+    if (!cleanKode || !cleanAlamat) {
+      const msg = 'Kode ODP dan Alamat/Lokasi Tiang wajib diisi!';
+      setEditError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+
+    const safeLat = parseGpsCoord(editingOdp.latitude, NaN);
+    const safeLng = parseGpsCoord(editingOdp.longitude, NaN);
+    if (!isValidCoord(safeLat, safeLng)) {
+      const msg = 'Koordinat Latitude / Longitude tidak valid!';
+      setEditError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
     setIsSubmittingOdp(true);
     try {
-      const safeLat = parseGpsCoord(editingOdp.latitude, STO_COORDINATES?.lat || -0.228582);
-      const safeLng = parseGpsCoord(editingOdp.longitude, STO_COORDINATES?.lng || 100.624482);
-
       const rawDbm = parseFloat(String(editingOdp.redaman_dbm).replace(',', '.')) || -18.5;
       const safeDbm = rawDbm > 0 ? -rawDbm : rawDbm;
 
       await updateOdp(editingOdp.id, {
-        kode_odp: String(editingOdp.kode_odp || '').toUpperCase().trim(),
-        alamat: String(editingOdp.alamat || editingOdp.nama_lokasi || '').trim(),
-        nama_lokasi: String(editingOdp.alamat || editingOdp.nama_lokasi || '').trim(),
+        kode_odp: cleanKode,
+        alamat: cleanAlamat,
+        nama_lokasi: cleanAlamat,
         latitude: safeLat,
         longitude: safeLng,
         kapasitas_port: parseInt(editingOdp.kapasitas_port, 10) || 8,
@@ -1048,8 +1132,13 @@ export default function WebGISMap({
       });
 
       handleCloseEditModal();
+      if (mapInstanceRef.current && isValidCoord(safeLat, safeLng)) {
+        mapInstanceRef.current.flyTo([safeLat, safeLng], 17, { animate: true, duration: 0.9 });
+      }
     } catch (err) {
-      console.warn('[WebGIS] updateOdp error:', err?.message);
+      const msg = err?.message || 'Gagal memperbarui data titik ODP di database.';
+      setEditError(msg);
+      console.warn('[WebGIS] updateOdp error:', msg);
     } finally {
       setIsSubmittingOdp(false);
     }
@@ -1199,9 +1288,9 @@ export default function WebGISMap({
       autoPanPaddingBottomRight: [56, 60]
     };
 
-    // 1. PENANDA KANTOR PUSAT STO TELKOM PAYAKUMBUH (Diferensiasi Merah-Putih & Icon Gedung/Tower)
-    const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : -0.228582;
-    const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : 100.624482;
+    // 1. PENANDA KANTOR PUSAT STO TELKOM PAYAKUMBUH (Koordinat Presisi -0.228502, 100.624481)
+    const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : DEFAULT_STO_LAT;
+    const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : DEFAULT_STO_LNG;
 
     const stoIcon = L.divIcon({
       className: 'custom-sto-icon',
@@ -1247,11 +1336,13 @@ export default function WebGISMap({
             <span>●</span> ${STO_COORDINATES?.name || 'Sentral STO Payakumbuh'}
           </div>
           <p class="text-slate-600 dark:text-slate-300 mt-2 leading-relaxed text-[11px]">${STO_COORDINATES?.alamat || 'Jl. Soekarno Hatta No. 12, Koto Nan IV'}</p>
-          <div class="mt-2.5 text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded-xl">
-            Pusat Sentral Jaringan & Distribusi Logistik Telkom Akses Payakumbuh
+          <div class="mt-2 text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded-xl space-y-1">
+            <div>Pusat Sentral Jaringan &amp; Distribusi Logistik Telkom Akses Payakumbuh</div>
+            <div class="font-mono text-[10px] text-rose-600 dark:text-rose-400 font-bold">GPS: ${stoLat.toFixed(6)}, ${stoLng.toFixed(6)}</div>
           </div>
         </div>
       `, popupPanOptions);
+    stoMarkerRef.current = stoMarker;
     safeAddLayer(layerGroup, stoMarker);
 
     // 2. PENANDA TITIK-TITIK ODP (DENGAN DUKUNGAN LEAFLET MARKERCLUSTER)
@@ -1346,11 +1437,14 @@ export default function WebGISMap({
         const formattedOdpDbm = `-${odpDbmMag.toFixed(1)} dBm`;
 
         const pimpinanActions = isPimpinan ? `
-          <div class="pt-2 mt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end gap-1.5">
-            <button type="button" data-webgis-action="edit-odp" class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
-              ✏️ Edit ODP
+          <div class="pt-2.5 mt-2 border-t border-slate-200 dark:border-slate-700 grid grid-cols-3 gap-1.5">
+            <button type="button" data-webgis-action="edit-odp" class="px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer shadow-xs">
+              ✏️ Edit
             </button>
-            <button type="button" data-webgis-action="delete-odp" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer">
+            <button type="button" data-webgis-action="reposition-odp" class="px-2 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer shadow-xs">
+              📍 Pindah
+            </button>
+            <button type="button" data-webgis-action="delete-odp" class="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer shadow-xs">
               🗑️ Hapus
             </button>
           </div>
@@ -1411,24 +1505,34 @@ export default function WebGISMap({
             </div>
           `, popupPanOptions);
 
-        // Pasang DOM event listener aman saat popup dibuka (anti-XSS & anti-error tanda kutip tunggal ')
+        // Pasang DOM event listener aman + disableClickPropagation agar klik tombol CRUD di popup selalu responsif (desktop & mobile)
         odpMarker.on('popupopen', (evt) => {
           const popupEl = evt.popup?.getElement?.();
           if (!popupEl) return;
+          try {
+            L.DomEvent.disableClickPropagation(popupEl);
+            L.DomEvent.disableScrollPropagation(popupEl);
+          } catch {}
           const editBtn = popupEl.querySelector('[data-webgis-action="edit-odp"]');
+          const repositionBtn = popupEl.querySelector('[data-webgis-action="reposition-odp"]');
           const deleteBtn = popupEl.querySelector('[data-webgis-action="delete-odp"]');
           if (editBtn) {
             editBtn.onclick = (clickEv) => {
-              clickEv.preventDefault();
-              clickEv.stopPropagation();
+              L.DomEvent.stop(clickEv);
               odpMarker.closePopup();
               handlePopupEditOdpRef.current?.(point);
             };
           }
+          if (repositionBtn) {
+            repositionBtn.onclick = (clickEv) => {
+              L.DomEvent.stop(clickEv);
+              odpMarker.closePopup();
+              handlePopupRepositionOdpRef.current?.(point);
+            };
+          }
           if (deleteBtn) {
             deleteBtn.onclick = (clickEv) => {
-              clickEv.preventDefault();
-              clickEv.stopPropagation();
+              L.DomEvent.stop(clickEv);
               odpMarker.closePopup();
               handlePopupDeleteOdpRef.current?.(point);
             };
@@ -1436,6 +1540,8 @@ export default function WebGISMap({
         });
 
         odpMarker.on('click', () => {
+          // Tandai sudah difokuskan agar klik langsung pada marker membuka popup mulus tanpa re-flyTo berulang
+          focusedOdpIdRef.current = String(point.id);
           onSelectOdpRef.current?.(point.id);
         });
 
@@ -1782,6 +1888,32 @@ export default function WebGISMap({
         </span>
       </button>
 
+      {/* 3b. Tombol Pusat Kantor STO Payakumbuh */}
+      <button
+        type="button"
+        onClick={() => {
+          const map = mapInstanceRef.current;
+          if (!map) return;
+          const stoLat = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lat : DEFAULT_STO_LAT;
+          const stoLng = isValidCoord(STO_COORDINATES?.lat, STO_COORDINATES?.lng) ? STO_COORDINATES.lng : DEFAULT_STO_LNG;
+          map.flyTo([stoLat, stoLng], 17, { animate: true, duration: 0.9 });
+          if (stoMarkerRef.current) {
+            setTimeout(() => {
+              try { stoMarkerRef.current?.openPopup(); } catch {}
+            }, 400);
+          }
+        }}
+        className={`h-8 flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-bold border shadow-md transition active:scale-95 cursor-pointer whitespace-nowrap ${
+          isDark
+            ? 'bg-slate-900/90 text-rose-400 border-rose-500/40 hover:bg-rose-950/50'
+            : 'bg-white/95 text-rose-600 border-rose-200 hover:bg-rose-50'
+        }`}
+        title="Fokus ke Lokasi Kantor Sentral STO Payakumbuh (-0.228502, 100.624481)"
+      >
+        <Compass className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+        <span className="hidden sm:inline">Kantor STO</span>
+      </button>
+
       {/* 4. Pinpoint & Form Manual untuk Pimpinan */}
       {isPimpinan && (
         <div className={`flex items-center rounded-xl p-0.5 border shadow-md ${
@@ -1851,7 +1983,22 @@ export default function WebGISMap({
         {/* Map Container */}
         <div ref={mapRef} className="w-full h-full z-10" />
 
-        {/* Floating Indicator Banner Saat Mode Pinpoint Aktif */}
+        {/* Floating Indicator Banner Saat Mode Pinpoint atau Pindah Lokasi ODP Aktif */}
+        {repositioningOdp && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-[400] bg-blue-600 text-white px-4 py-2 rounded-2xl shadow-2xl border-2 border-white flex items-center gap-2.5">
+            <Crosshair className="w-4 h-4 text-white animate-spin" />
+            <span className="text-xs font-extrabold tracking-wide whitespace-nowrap">
+              📍 Pindah Lokasi {repositioningOdp.kode_odp}: Klik titik baru di peta!
+            </span>
+            <button
+              type="button"
+              onClick={() => setRepositioningOdp(null)}
+              className="px-2 py-0.5 rounded-lg bg-slate-950 text-white font-bold text-[10px] hover:bg-slate-800 cursor-pointer ml-1"
+            >
+              Batal (Esc)
+            </button>
+          </div>
+        )}
         {isPinpointMode && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-[400] bg-amber-500 text-slate-950 px-4 py-2 rounded-2xl shadow-2xl border-2 border-white flex items-center gap-2.5 animate-bounce">
             <Crosshair className="w-4 h-4 text-slate-950 animate-spin" />
@@ -2379,7 +2526,7 @@ export default function WebGISMap({
                     type="text"
                     inputMode="decimal"
                     required
-                    placeholder="-0.228500"
+                    placeholder="-0.228502"
                     value={pinpointCoords.lat ?? ''}
                     onChange={(e) => {
                       const cleanVal = e.target.value.replace(',', '.');
@@ -2396,7 +2543,7 @@ export default function WebGISMap({
                     type="text"
                     inputMode="decimal"
                     required
-                    placeholder="100.633500"
+                    placeholder="100.624481"
                     value={pinpointCoords.lng ?? ''}
                     onChange={(e) => {
                       const cleanVal = e.target.value.replace(',', '.');
@@ -2504,6 +2651,12 @@ export default function WebGISMap({
               </button>
             </div>
 
+            {editError && (
+              <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-300 text-xs font-semibold">
+                {editError}
+              </div>
+            )}
+
             <form onSubmit={handleSaveEditOdp} className="space-y-3.5 text-xs">
               <div>
                 <label className="block text-[11px] font-bold text-slate-300 mb-1">
@@ -2513,20 +2666,47 @@ export default function WebGISMap({
                   type="text"
                   required
                   value={editingOdp.kode_odp}
-                  onChange={(e) => setEditingOdp({ ...editingOdp, kode_odp: e.target.value })}
+                  onChange={(e) => {
+                    setEditError('');
+                    setEditingOdp({ ...editingOdp, kode_odp: e.target.value });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase focus:outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                  Alamat / Lokasi Tiang
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    Alamat / Lokasi Tiang
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pLat = parseGpsCoord(editingOdp.latitude, NaN);
+                      const pLng = parseGpsCoord(editingOdp.longitude, NaN);
+                      if (isValidCoord(pLat, pLng)) {
+                        fetchReverseGeocodeAddress(pLat, pLng).then((addr) => {
+                          if (addr) {
+                            setEditingOdp(prev => prev ? { ...prev, alamat: addr, nama_lokasi: addr } : prev);
+                            showToast('Nama wilayah diperbarui dari koordinat peta!', 'success');
+                          }
+                        });
+                      }
+                    }}
+                    disabled={isGeocodingPin}
+                    className="text-[10px] font-bold text-blue-400 hover:text-blue-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeocodingPin ? 'Mendeteksi wilayah...' : '↻ Deteksi Nama Wilayah'}
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
                   value={editingOdp.alamat || editingOdp.nama_lokasi || ''}
-                  onChange={(e) => setEditingOdp({ ...editingOdp, alamat: e.target.value, nama_lokasi: e.target.value })}
+                  onChange={(e) => {
+                    setEditError('');
+                    setEditingOdp({ ...editingOdp, alamat: e.target.value, nama_lokasi: e.target.value });
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -2622,21 +2802,33 @@ export default function WebGISMap({
 
               <p className="text-[11px] text-slate-400 mt-1">Standar Telkom: -15 s/d -22 dBm (&gt; -24 dBm anomali)</p>
 
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-800">
+              <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={handleCloseEditModal}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition cursor-pointer"
+                  disabled={isSubmittingOdp}
+                  onClick={() => handlePopupDeleteOdpRef.current?.(editingOdp)}
+                  className="px-3.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-bold transition cursor-pointer flex items-center gap-1.5"
                 >
-                  Batal
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus ODP</span>
                 </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-950 transition active:scale-95 cursor-pointer flex items-center gap-2"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Simpan Perubahan ODP</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCloseEditModal}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingOdp}
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold shadow-lg shadow-blue-950 transition active:scale-95 cursor-pointer flex items-center gap-2"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{isSubmittingOdp ? 'Menyimpan...' : 'Simpan Perubahan ODP'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>
